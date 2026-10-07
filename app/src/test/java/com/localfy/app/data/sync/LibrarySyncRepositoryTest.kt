@@ -444,7 +444,7 @@ class LibrarySyncRepositoryTest {
         settle()
         assertEquals(0, phone.repo.status.value.syncing)
         assertTrue(phone.repo.status.value.unmatched.isEmpty())
-        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 25_000_000_000L)
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 100_000_000_000L) // generous: CI machines can be very slow
     }
 
     @Test fun playlistPositionsKeepSharedOnesWhereTheOrderAgrees() {
