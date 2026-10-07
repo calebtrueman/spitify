@@ -54,7 +54,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         switch group {
         case LibrarySync.liked: _ = library.liked
         // Saved streams are part of the library: saving or removing one rebuilds it.
-        case LibrarySync.songs: _ = library.libraryRevision; _ = library.hiddenSongs
+        case LibrarySync.songs: _ = library.libraryRevision
         case LibrarySync.followedArtists: _ = app.artistFollows.artists
         case LibrarySync.hiddenSongs: _ = library.hiddenSongs
         case LibrarySync.hiddenArtists: _ = library.hiddenArtists
@@ -93,7 +93,6 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         let hiddenSongs = groups.contains(LibrarySync.hiddenSongs) ? library.hiddenSongs : nil
         // Copied as they are (no per-song work here): thousands of songs are keyed off the main thread.
         let librarySongs = groups.contains(LibrarySync.songs) ? library.library.songs : nil
-        let hiddenIDs = librarySongs == nil ? [] : library.hiddenSongs
         let playlists = groups.contains(LibrarySync.playlists) ? library.playlists : nil
         let listens = groups.contains("stats") ? library.listens.filter { $0.device == nil } : nil
         let resume = groups.contains(LibrarySync.progress) ? app.shows.resume : nil
@@ -189,7 +188,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
             if let liked { out.collections[LibrarySync.liked] = songItems(liked.keys) { ["_addedAt": .int(Int64(liked[$0]!.timeIntervalSince1970 * 1000))] } }
             if let hiddenSongs { out.collections[LibrarySync.hiddenSongs] = songItems(hiddenSongs) }
             // `savedTracks` (1.0.26) is never reported again: an empty report would remove every saved stream elsewhere.
-            if let librarySongs { out.collections[LibrarySync.songs] = LibrarySongs.values(librarySongs, hidden: hiddenIDs, known: known, streams: streams, downloads: downloads) }
+            if let librarySongs { out.collections[LibrarySync.songs] = LibrarySongs.values(librarySongs, hidden: [], known: known, streams: streams, downloads: downloads) }
             if let listens {
                 var stats: [String: (track: SharedTrack, plays: Int64, skips: Int64, last: Int64)] = [:]
                 for l in listens {

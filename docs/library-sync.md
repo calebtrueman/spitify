@@ -66,7 +66,7 @@ artists.
 | Collection | Key | Value | Notes |
 |---|---|---|---|
 | `liked` | `trackKey` | `{track, _addedAt}` | Liked Songs. Order is by `_addedAt`, newest first. |
-| `songs` | `trackKey` | `{track, _addedAt}` | **Every song in the music library** on this device: local files, downloads and saved streams (not podcasts or audiobooks). A device that receives a song it doesn't have adds it to its library as a saved stream, so the libraries match without copying files. See "Library songs" below. |
+| `songs` | `trackKey` | `{track, _addedAt}` | **Every song in the music library** on this device: local files, downloads and saved streams (not podcasts or audiobooks; hidden songs included). A device that receives a song it doesn't have adds it to its library as a saved stream, so the libraries match without copying files. See "Library songs" below. |
 | `savedTracks` | `trackKey` | `{track, _addedAt}` | 1.0.26 only. It's still applied when received (treated like `songs`), but no longer reported: never call `report` for it again, because reporting it empty would remove every saved stream elsewhere. |
 | `savedAlbums` | `"m:" + catalogue album id` | `{_album: {id, title, artist, artwork, year}, _addedAt}` | If the platform has saved online albums. |
 | `followedArtists` | catalogue artist id | `{_artist: {id, name, artwork}}` | Follows from `ArtistFollows`. |
@@ -134,7 +134,7 @@ Examples: "Bring back deleted mixes" and "Show hidden again".
 - local files and downloads;
 - saved streams, including the ones added because another device has them.
 
-Leave out podcasts, audiobooks and hidden songs. Set `track.sourceID` when it's known, so other
+Leave out podcasts and audiobooks. Hidden songs stay in: hiding only keeps a song out of mixes, and it's still in the library. Set `track.sourceID` when it's known, so other
 devices can register the stream without a search.
 
 **Apply an addition:**
