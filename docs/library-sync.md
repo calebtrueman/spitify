@@ -155,6 +155,27 @@ devices can register the stream without a search.
 most 4 at a time. Prefer `sourceID`, so no search is needed. Retry unmatched songs at most once an
 hour.
 
+### Full details for synced streams
+
+A song from another device often arrives with little information:
+- a file's tags, with no cover;
+- or just a catalogue id.
+
+**After adding a stream for a synced song,** fetch its full catalogue details in the background:
+album, cover, artist credits and track number.
+
+1. If `track.releaseID` is a valid id, get `Monochrome.album(releaseID)` and take the track with
+   this `sourceID`. Remember each album for the session, so one lookup serves all its songs.
+2. Otherwise, run `Monochrome.search("<title> <artist>")` and take the result whose id equals
+   `sourceID`.
+3. Register that full track. `MusicStreams.register` merges it into the stream, and the library's
+   album and artist pages pick it up.
+
+**Rules:**
+- Skip streams that already have a cover and an album.
+- Run at most 4 lookups at a time, and don't repeat a failed one for an hour.
+- Run the same check once on start for synced streams that are missing a cover or album.
+
 ### Playlist ids
 
 Each device keeps a map from global id (UUID) to local playlist id in its sync file.
