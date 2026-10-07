@@ -3,6 +3,8 @@ package com.localfy.app.data.sync
 import com.localfy.app.data.DataFile
 import com.localfy.app.data.LibraryRepository
 import com.localfy.app.data.SmartCollection
+import com.localfy.app.data.TestAudio
+import com.localfy.app.data.meta.MetadataEdit
 import com.localfy.app.data.art.OnlineArtRepository
 import com.localfy.app.data.db.PlayEventEntity
 import com.localfy.app.data.meta.MetadataRepository
@@ -21,6 +23,8 @@ import com.localfy.app.data.social.DeviceSyncState
 import com.localfy.app.data.social.FakeRelay
 import com.localfy.app.data.social.PeerRelay
 import com.localfy.app.data.social.RelaySocketFactory
+import com.localfy.app.data.social.SharedTrack
+import com.localfy.app.data.social.SocialPacket
 import com.localfy.app.data.social.SocialRepository
 import com.localfy.app.data.social.eventually
 import com.localfy.app.data.taste.ProfileRepository
@@ -38,6 +42,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.nostrdevkit.sdk.Keys
@@ -63,6 +68,8 @@ class LibrarySyncRepositoryTest {
     private val words = listOf("One", "Two", "Three", "Four")
     private val catalogue = (1..60).map { OnlineTrack("${1000 + it}", words.getOrNull(it - 1) ?: "Song $it", "Band", "Album", "500", 200_000, it, 1, null, true) }
     private val findable = java.util.concurrent.CopyOnWriteArrayList<OnlineTrack>()
+    /** Catalogue searches made by the resolver (songs without a catalogue id). */
+    private val searches = java.util.concurrent.atomic.AtomicInteger()
     private fun track(title: String) = catalogue.first { it.title == title }
     private var feed = ParsedFeed("Show", "Host", "About", null, listOf(
         ParsedEpisode("a", "Episode A", "", "https://cdn.example/a.mp3", "audio/mpeg", 2_000_000, 600_000, null),
@@ -95,7 +102,7 @@ class LibrarySyncRepositoryTest {
         val follows = ArtistFollows(Prefs(File(folder, "prefs-artist_follows.json")), artistPage = { OnlineSearch() })
         val settings = FakeSettings()
         val sync = LibrarySyncRepository(scope, social, devices, library, taste, profiles, podcasts, streams, follows, settings,
-            resolveTrack = { t -> (catalogue + findable).firstOrNull { it.title == t.title }?.let(streams::register) ?: error("No matching copy of “${t.title}” was found.") },
+            resolveTrack = { t -> searches.incrementAndGet(); (catalogue + findable).firstOrNull { it.title == t.title }?.let(streams::register) ?: error("No matching copy of “${t.title}” was found.") },
             dir = folder, reportDelay = 150, sendDelay = 200)
 
         fun save(vararg titles: String) = streams.save(titles.map(::track))
@@ -106,13 +113,24 @@ class LibrarySyncRepositoryTest {
             val p = db.playlists.firstOrNull { it.name == name } ?: return@let null
             db.entries.filter { it.playlistId == p.id }.sortedBy { it.position }.mapNotNull { song(it.songId)?.title }
         }
+        /** A song file in this computer's Music folder (tagged FLAC, 31 s so it isn't a short clip). */
+        fun file(title: String, artist: String = "Band"): File = File(folder, "Music/$artist/$title.flac")
+        fun titles(local: Boolean) = library.library.value.songs.filter { it.isStream != local }.map { it.title }.toSet()
+        fun savedTitles() = streams.saved.value.map { it.title }.toSet()
+        /** savedTracks items this computer stamped itself (it must never report that collection). */
+        fun ownSavedTracks(): Int {
+            sync.flush()
+            val items = JsonStore(File(folder, "library-sync.json")).readObject()?.optJSONObject("state")?.optJSONObject("items")?.optJSONArray(LibrarySync.SAVED_TRACKS) ?: return 0
+            return (0 until items.length()).count { items.getJSONObject(it).optString("d") == sync.me }
+        }
         fun close() { runCatching { sync.flush(); social.close() }; job.cancel() }
     }
 
     private suspend fun <T> onUi(block: suspend () -> T): T = withContext(ui) { block() }
     private fun onUiBlocking(block: () -> Boolean): Boolean = runBlocking(ui) { block() }
 
-    private suspend fun computer(name: String, keys: Keys = Keys.generate(), streamsName: String = "music_streams"): Computer {
+    private suspend fun computer(name: String, keys: Keys = Keys.generate(), streamsName: String = "music_streams", files: List<String> = emptyList()): Computer {
+        files.forEach { title -> writeSong(File(dir, "$name/Music/Band/$title.flac"), title) }
         val c = onUi { Computer(name, name.replaceFirstChar(Char::uppercase), keys, streamsName) }
         computers += c
         c.library.refresh(); c.library.awaitScan()
@@ -128,6 +146,9 @@ class LibrarySyncRepositoryTest {
         onUi { owner.devices.approve(owner.devices.requests.single().first) }
         eventually(timeout) { onUiBlocking { joining.devices.pairing is DevicePairing.Linked } }
     }
+
+    private fun writeSong(file: File, title: String, artist: String = "Band") =
+        TestAudio.tag(TestAudio.flac(file, 31.0, rate = 8000, channels = 1), MetadataEdit(title, artist, "Demos", artist, "Rock", 2020, 1, 1))
 
     @After fun tearDown() {
         computers.forEach { it.close() }
@@ -260,6 +281,84 @@ class LibrarySyncRepositoryTest {
         eventually(20_000) { pc.liked() == setOf("Home Recording") }
         eventually(20_000) { onUiBlocking { pc.sync.status.value.unmatched.isEmpty() } }
         assertEquals(setOf("Home Recording"), mac.liked())
+    }
+
+    @Test fun eachComputersSongsShowUpOnTheOtherAndFilesAreNeverDeleted() = runBlocking {
+        // Song 50 is a file only on the Mac, Song 51 a file only on the PC; One is a saved stream on the Mac.
+        val mac = computer("mac", files = listOf("Song 50")); val pc = computer("pc", files = listOf("Song 51"))
+        mac.save("One")
+        assertEquals(setOf("Song 50"), mac.titles(local = true)); assertEquals(setOf("Song 51"), pc.titles(local = true))
+
+        link(mac, pc)
+        // Each library shows the other's songs, as streams where there's no file.
+        runCatching { eventually(30_000) { pc.titles(local = false) == setOf("Song 50", "One") && mac.titles(local = false) == setOf("Song 51", "One") } }
+            .onFailure { println("DEBUG pc=${pc.library.library.value.songs.map { it.title to it.isStream }} pcSaved=${pc.savedTitles()} mac=${mac.library.library.value.songs.map { it.title to it.isStream }} macSaved=${mac.savedTitles()} pcStatus=${pc.sync.status.value} macStatus=${mac.sync.status.value} searches=$searches"); throw it }
+        assertEquals(setOf("Song 50", "One"), pc.savedTitles())
+        assertEquals(setOf("Song 51"), pc.titles(local = true))
+
+        // Hiding a song (out of mixes and recommendations) keeps it in the library everywhere.
+        mac.taste.hideSong(mac.id("One"))
+        eventually(20_000) { pc.taste.hiddenSongs.value.contains(pc.id("One")) }
+        delay(1_500)
+        assertTrue("One" in pc.savedTitles() && "One" in mac.savedTitles())
+
+        // Removing the Mac's streamed copy of the PC's song doesn't touch the PC's file, and the PC keeps it.
+        mac.streams.remove(listOf(track("Song 51")))
+        eventually(20_000) { mac.titles(local = false) == setOf("One") }
+        delay(2_000)
+        assertTrue(pc.file("Song 51").isFile)
+        assertEquals(setOf("Song 51"), pc.titles(local = true))
+        assertFalse("not brought back on the Mac", "Song 51" in mac.titles(local = false))
+
+        // Deleting the Mac's file removes the PC's streamed copy.
+        assertTrue(mac.file("Song 50").delete())
+        mac.library.refresh(); mac.library.awaitScan()
+        eventually(20_000) { "Song 50" !in pc.savedTitles() && "Song 50" !in pc.titles(local = false) }
+        assertEquals(setOf("One"), pc.savedTitles())
+        assertEquals(setOf("Song 51"), pc.titles(local = true))
+
+        // The 1.0.26 list of saved streams is never reported again.
+        assertEquals(0, mac.ownSavedTracks()); assertEquals(0, pc.ownSavedTracks())
+    }
+
+    @Test fun savedTracksFromAnOlderDeviceStillApply() = runBlocking {
+        val mac = computer("mac"); val pc = computer("pc")
+        link(mac, pc)
+        // A 1.0.26 device (its documents relayed by the linked Mac) saves Three and Four.
+        val old = LibrarySync("old-iphone")
+        fun value(title: String) = LibrarySync.trackValue(SharedTrack.from(pc.streams.song(track(title)), track(title))).put("_addedAt", 1_000L)
+        suspend fun send(names: Set<String>) = names.forEach { name ->
+            mac.social.sendDevicePacket(SocialPacket("syncDoc", old.doc(name)), "sync:$name", pc.sync.me, 86_400_000L)
+        }
+        val keys = listOf("Three", "Four").associateBy { LibrarySync.trackKey(it, "Band") }
+        send(old.report(LibrarySync.SAVED_TRACKS, keys.mapValues { (_, t) -> value(t) }))
+        eventually(20_000) { pc.savedTitles() == setOf("Three", "Four") }
+        // And they're in the PC's library songs, so they reach the Mac as well.
+        eventually(20_000) { mac.savedTitles() == setOf("Three", "Four") }
+
+        // The old device unsaves Four: it goes everywhere.
+        send(old.report(LibrarySync.SAVED_TRACKS, keys.filterValues { it == "Three" }.mapValues { (_, t) -> value(t) }))
+        eventually(20_000) { pc.savedTitles() == setOf("Three") && mac.savedTitles() == setOf("Three") }
+        delay(1_000)
+        assertEquals(0, mac.ownSavedTracks()); assertEquals(0, pc.ownSavedTracks())
+    }
+
+    @Test fun aLargeLibraryArrivesQuicklyWithoutSearches() = runBlocking {
+        val mac = computer("mac"); val pc = computer("pc")
+        val big = (1..3000).map { OnlineTrack("${200_000 + it}", "Track $it", "Artist ${it % 97}", "Album ${it % 300}", "${9000 + it % 300}", 180_000, it % 12 + 1, 1, null, true) }
+        mac.streams.save(big)
+        mac.save("One")
+        val started = System.currentTimeMillis()
+        link(mac, pc)
+        eventually(60_000) { pc.streams.saved.value.size == 3001 }
+        val took = System.currentTimeMillis() - started
+        println("3001 library songs arrived in $took ms")
+        assertTrue("took $took ms", took < 30_000)
+        assertEquals("catalogue ids are used, not searches", 0, searches.get())
+        // Nothing comes back the other way, and nothing is left to send.
+        eventually(30_000) { onUiBlocking { listOf(mac, pc).all { it.sync.status.value.syncing == 0 } } }
+        assertEquals(3001, mac.streams.saved.value.size)
+        eventually(20_000) { pc.library.library.value.songs.size == 3001 }
     }
 
     /**
