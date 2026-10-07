@@ -25,13 +25,9 @@ object SpotifyImport {
     /** Loads a public playlist as a [SharedPlaylist] owned by [owner] (not saved). */
     suspend fun load(input: String, owner: String): SharedPlaylist = SpotifyPlaylists.load(input, owner)
 
-    /** Loads and saves the playlist into the shared library ([SocialRepository.save] runs on the caller's thread). */
-    suspend fun importPlaylist(input: String, social: SocialRepository): SharedPlaylist {
-        val playlist = load(input, social.publicKey)
-        coroutineContext.ensureActive()
-        social.save(social.state.playlists[playlist.key]?.let { old -> playlist.copy(revision = old.revision + 1, isPublic = old.isPublic, editors = old.editors) } ?: playlist)
-        return social.state.playlists.getValue(playlist.key)
-    }
+    /** Loads and adds the playlist to Your Library as a normal playlist (see [SpotifyLibraryImport]). */
+    suspend fun importPlaylist(input: String, importer: SpotifyLibraryImport, owner: String): SpotifyLibraryImport.Result =
+        importer.import(load(input, owner))
 
     /** Reads the Spotify code number from a picture; null when no clear code is found. */
     suspend fun readCode(file: File): Long? = withContext(Dispatchers.IO) {

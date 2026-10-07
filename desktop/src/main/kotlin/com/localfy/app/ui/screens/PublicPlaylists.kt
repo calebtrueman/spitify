@@ -99,7 +99,13 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
         }
         return
     }
-    val isSaved = app.social.state.playlists.containsKey(list.key)
+    // A Spotify playlist becomes one of your own playlists (Spotify only supplies the songs).
+    val spotify = !saved && list.owner == app.social.publicKey && SpotifyLibraryImport.fromSpotify(list)
+    val imports by app.spotifyImport.progress.collectAsStateWithLifecycle()
+    val playlistDb by app.library.playlistDb.collectAsStateWithLifecycle()
+    val importing = if (spotify) imports[SpotifyLibraryImport.sourceKey(list)] else null
+    val importedId = remember(list, playlistDb, importing) { if (spotify) app.spotifyImport.playlistFor(list) else null }
+    val isSaved = if (spotify) importedId != null && importing?.running != true else app.social.state.playlists.containsKey(list.key)
     CollectionPage(
         title = list.name, kindLabel = if (list.kind == "mix") "Shared mix" else "Playlist",
         subtitle = list.description,
@@ -109,7 +115,10 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
         onPlay = { if (player.source == list.name && player.hasMedia) actions.player.togglePlay() else play(0) },
         onShuffle = { play(0, shuffle = true) }, shuffleActive = player.shuffle,
         headerActions = {
-            IconButton(onClick = { if (!isSaved) runCatching { app.social.save(list); app.playlistMatches.prepare(list); message = "Saved in Your Library." }.onFailure { message = it.message } }) {
+            if (spotify) IconButton(enabled = importing?.running != true, onClick = { message = null; app.spotifyImport.start(list) }) {
+                Icon(if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, if (isSaved) "In Your Library. Update from Spotify" else "Add to Your Library", tint = if (isSaved) MaterialTheme.colorScheme.primary else LocalfyColors.TextSecondary)
+            }
+            else IconButton(onClick = { if (!isSaved) runCatching { app.social.save(list); app.playlistMatches.prepare(list); message = "Saved in Your Library." }.onFailure { message = it.message } }) {
                 Icon(if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, if (isSaved) "Saved in Your Library" else "Save to Your Library", tint = if (isSaved) MaterialTheme.colorScheme.primary else LocalfyColors.TextSecondary)
             }
             if (list.owner != app.social.publicKey || isSaved) Box {
@@ -125,6 +134,7 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
     ) {
         if (list.partial) item { Text("Only part of this playlist was available. Saved songs keep their original titles and order.", Modifier.padding(16.dp), color = LocalfyColors.TextSecondary) }
         message?.let { item { Text(it, Modifier.padding(16.dp), color = LocalfyColors.TextSecondary) } }
+        importing?.let { progress -> item { SpotifyImportStatus(progress, onOpen = { id -> actions.navigate(Routes.playlist(id)) }) } }
         if (showSharing && list.owner == app.social.publicKey && isSaved) item { Box(Modifier.padding(16.dp)) { PlaylistSharingControls(list) } }
         if (showEditor && isSaved && (list.owner == app.social.publicKey || app.social.publicKey in list.editors)) item { Box(Modifier.padding(16.dp)) { SharedPlaylistEditor(list, initiallyExpanded = true) } }
         itemsIndexed(list.tracks, key = { _, track -> track.id }) { index, track ->
@@ -305,6 +315,31 @@ fun ArtistLandingScreen(name: String) {
         else -> Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             com.localfy.app.ui.components.EmptyState(if (failed) "Couldn't load artist" else "No artist page found", if (failed) "Check your connection and try again." else "Try searching for the artist by name.")
             TextButton(onClick = { retry += 1 }) { Text("Try again") }
+        }
+    }
+}
+
+/** "Matching 37 of 100…", then what was added and which songs couldn't be found. */
+@Composable
+private fun SpotifyImportStatus(progress: SpotifyLibraryImport.Progress, onOpen: (Long) -> Unit) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val result = progress.result
+        when {
+            progress.error != null -> Text(progress.error, color = MaterialTheme.colorScheme.error)
+            result == null -> {
+                Text(if (progress.total == 0) "Adding to Your Library…" else "Matching ${progress.matched} of ${progress.total}…", color = LocalfyColors.TextSecondary)
+                if (progress.total > 0) LinearProgressIndicator(progress = { progress.matched / progress.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+            }
+            else -> {
+                Text((if (result.updated) "Updated “${progress.name}” in Your Library" else "Added “${progress.name}” to Your Library") + " with ${result.added} songs.")
+                if (result.missing.isNotEmpty()) {
+                    val n = result.missing.size
+                    Text("$n ${if (n == 1) "song" else "songs"} couldn't be found:", color = LocalfyColors.TextSecondary)
+                    Text(result.missing.take(20).joinToString("\n") { "${it.title} · ${it.artist}" } + if (n > 20) "\n…and ${n - 20} more" else "",
+                        style = MaterialTheme.typography.bodySmall, color = LocalfyColors.TextSecondary)
+                }
+                TextButton(onClick = { onOpen(result.playlistId) }) { Text("Open playlist") }
+            }
         }
     }
 }

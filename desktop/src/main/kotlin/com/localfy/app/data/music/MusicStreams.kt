@@ -76,23 +76,49 @@ class MusicStreams(
         publish()
     }
 
+    /**
+     * Adds or updates a catalogue track. A fuller copy (from the catalogue) fills in what a sparse one
+     * (a synced or shared song: only its id, title, artist and maybe an album) lacked, and wins for the
+     * album, cover, artist credits and track number. A sparse copy arriving after a full one changes
+     * nothing, so it can't undo those details.
+     */
     @Synchronized fun register(incoming: OnlineTrack): Song {
         val previous = tracks[incoming.id]
-        val track = if (previous == null) incoming else incoming.copy(
-            album = incoming.album.ifBlank { previous.album },
-            releaseId = incoming.releaseId.ifBlank { previous.releaseId },
-            albumArtist = incoming.albumArtist ?: previous.albumArtist,
-            artistNames = incoming.artistNames ?: previous.artistNames,
-            artwork = incoming.artwork ?: previous.artwork,
-        )
+        val track = when {
+            previous == null -> incoming
+            sparse(incoming) && !sparse(previous) -> previous.copy(artwork = previous.artwork ?: incoming.artwork, album = previous.album.ifBlank { incoming.album })
+            else -> incoming.copy(
+                album = incoming.album.ifBlank { previous.album },
+                releaseId = incoming.releaseId.ifBlank { previous.releaseId },
+                albumArtist = incoming.albumArtist ?: previous.albumArtist,
+                artistNames = incoming.artistNames ?: previous.artistNames,
+                artwork = incoming.artwork ?: previous.artwork,
+                track = incoming.track.takeIf { it > 0 } ?: previous.track,
+                disc = if (incoming.track > 0) incoming.disc else previous.disc,
+                durationMs = incoming.durationMs.takeIf { it > 0 } ?: previous.durationMs,
+                explicit = incoming.explicit ?: previous.explicit,
+            )
+        }
         if (tracks[track.id] != track) {
             tracks[track.id] = track
             tracksBySongId[streamId(track.id)] = track
             songs.remove(track.id)
             // A search page or radio refill registers dozens of tracks at once: one write for all of them.
             tracksStore.save(500) { tracksJson() }
+            // A saved song got new details (e.g. its album and cover were looked up): the library shows them.
+            if (track.id in savedIds) publishSoon()
         }
         return cachedSong(track)
+    }
+
+    /** Only what a synced or shared song carries: no track number, album artist or artist credits. */
+    private fun sparse(t: OnlineTrack) = t.track <= 0 && t.albumArtist == null && t.artistNames == null
+
+    private val publishQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Many saved songs can get their details at once: one library update for all of them. */
+    private fun publishSoon() {
+        if (!publishQueued.compareAndSet(false, true)) return
+        background.launch { delay(PUBLISH_DELAY); publishQueued.set(false); synchronized(this@MusicStreams) { publish() } }
     }
 
     /** Copies under the lock (cheap), builds JSON outside it so lookups never wait on it. */
@@ -197,6 +223,7 @@ class MusicStreams(
     companion object {
         const val CACHE_LIMIT = 1024L * 1024 * 1024
         const val CACHE_FILL_DELAY = 20_000L
+        const val PUBLISH_DELAY = 300L
         fun streamId(id: String): Long {
             val bytes = MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
             val value = java.nio.ByteBuffer.wrap(bytes).long and 0x0fffffffffffffffL

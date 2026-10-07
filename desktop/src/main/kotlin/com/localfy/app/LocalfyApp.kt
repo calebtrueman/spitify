@@ -21,6 +21,7 @@ import com.localfy.app.data.social.ListeningRooms
 import com.localfy.app.data.social.PlaylistMatches
 import com.localfy.app.data.social.RoomPlayer
 import com.localfy.app.data.social.SocialRepository
+import com.localfy.app.data.social.SpotifyLibraryImport
 import com.localfy.app.data.sync.AppSyncedSettings
 import com.localfy.app.data.sync.LibrarySyncRepository
 import com.localfy.app.data.taste.ProfileRepository
@@ -34,6 +35,7 @@ import com.localfy.app.ui.theme.ThemeRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -136,6 +138,10 @@ class LocalfyApp {
     val playlistMatches: PlaylistMatches by lazy {
         PlaylistMatches(appScope, librarySongs = { library.library.value.songs }, registerStream = musicStreams::register)
     }
+    /** "Add from Spotify": rebuilds a Spotify playlist as a normal library playlist. */
+    val spotifyImport: SpotifyLibraryImport by lazy {
+        SpotifyLibraryImport(appScope, library, resolve = { playlistMatches.resolve(it) }, forget = playlistMatches::forget)
+    }
     val flacConversion: FlacConversion by lazy {
         FlacConversion(
             appScope, library,
@@ -178,6 +184,22 @@ class LocalfyApp {
         deviceSync.start()
         librarySync.start()
         ioScope.launch { musicDownloads.start() }
+        migrateSpotifyImports()
+    }
+
+    /**
+     * Once, after the first library scan: Spotify imports that older versions kept as shared playlists
+     * become normal library playlists (unless they were shared with someone).
+     */
+    private fun migrateSpotifyImports() {
+        if (spotifyImport.migrated) return
+        appScope.launch {
+            library.scanned.first { it }
+            runCatching {
+                val mine = social.state.playlists.values.filter { it.owner == social.publicKey }
+                spotifyImport.migrate(mine, shared = { !social.state.recipients[it.key].isNullOrEmpty() }, remove = { social.remove(it) })
+            }
+        }
     }
 
     /** Saves the queue position and every pending store before the process exits. */
