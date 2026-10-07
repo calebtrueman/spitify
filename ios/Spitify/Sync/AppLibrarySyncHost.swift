@@ -39,7 +39,36 @@ final class AppLibrarySyncHost: LibrarySyncHost {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var index: (revision: Int, keys: [String: [String]])?
 
-    init(app: AppModel) { self.app = app }
+    /// Fetches full catalogue details for streams added for synced songs.
+    @ObservationIgnored let details: StreamDetails
+    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    @ObservationIgnored private var checkedExisting = false
+
+    init(app: AppModel, details: StreamDetails? = nil) {
+        self.app = app
+        self.details = details ?? StreamDetails(streams: app.musicStreams)
+        self.details.onChanged = { [weak self] in self?.detailsArrived() }
+    }
+
+    /// Album and artist pages pick up new details; many arrive together, so the library rebuilds once.
+    private func detailsArrived() {
+        guard rebuildTask == nil else { return }
+        rebuildTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            self.rebuildTask = nil
+            self.app.library.rebuild()
+        }
+    }
+
+    /// Once on start: synced streams (saved, matched or in a playlist) still missing a cover or album.
+    func checkExistingStreams() {
+        guard !checkedExisting else { return }
+        checkedExisting = true
+        var ids = app.musicStreams.savedIDs
+        for id in matched.values.map({ $0 }) + app.library.playlists.flatMap(\.songIds) where id.hasPrefix("stream:") { ids.insert(String(id.dropFirst(7))) }
+        for id in ids.sorted() { details.request(id) }
+    }
 
     var loaded: Bool { app.library.loaded }
     var isPlaying: Bool { app.player.isPlaying }
@@ -166,7 +195,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
                 let gid = byLocal[p.id] ?? UUID().uuidString.lowercased()
                 byLocal[p.id] = gid; playlistIDs[gid] = p.id
                 let url = ArtCache.shared.customURL("playlist:" + p.id)
-                playlistRows.append((gid, p, FileManager.default.fileExists(atPath: url.path) ? url : nil, images[p.id], descriptions[gid] ?? ""))
+                playlistRows.append((gid, p, FileManager.default.fileExists(atPath: url.path) ? url : nil, images[p.id], descriptions[gid] ?? p.description ?? ""))
             }
         }
 
@@ -424,7 +453,11 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         let target = track?.durationMs ?? 0
         if let local = (index[key] ?? []).compactMap(song).min(by: { abs($0.durationMs - target) < abs($1.durationMs - target) }) { return remember(key, track, local) }
         guard let track else { return nil }
-        if track.sourceID != nil { return remember(key, track, app.musicStreams.register(Self.online(track))) }
+        if let source = track.sourceID {
+            let song = remember(key, track, app.musicStreams.register(Self.online(track)))
+            details.request(source)
+            return song
+        }
         if search && unmatched[key] == nil && resolving.insert(key).inserted { queue.append((key, track)); pump() }
         return nil
     }
@@ -449,6 +482,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
                 do {
                     let song = try await SharedSongMatch.resolve(track, app: self.app)
                     self.remember(key, track, song); self.unmatched[key] = nil
+                    if song.id.hasPrefix("stream:") { self.details.request(String(song.id.dropFirst(7))) }
                     self.scheduleRetry()
                 } catch { self.unmatched[key] = track }
                 self.resolving.remove(key); self.running -= 1; self.pump()

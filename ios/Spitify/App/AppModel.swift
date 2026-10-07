@@ -108,6 +108,9 @@ final class AppModel {
         devices.start(app: self)
         librarySync.start(app: self, host: syncHost)
         await library.scan()
+        // Spotify imports saved as shared playlists by older versions become library playlists.
+        Task { await SpotifyImport.shared.migrate(app: self) }
+        syncHost.checkExistingStreams()
         musicDownloads.start()
         await importDownloadedMusic(rescan: false)
         player.restore { [weak self] id in self?.lookup(id) }

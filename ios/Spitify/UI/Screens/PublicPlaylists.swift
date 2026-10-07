@@ -65,7 +65,7 @@ struct SpotifyPlaylistPreview: View {
     @State private var attempt = 0
     var body: some View {
         Group {
-            if let playlist { SharedPlaylistView(initial: playlist) }
+            if let playlist { SharedPlaylistView(initial: playlist, spotifyImport: true) }
             else if let message {
                 VStack(spacing: 16) {
                     ContentUnavailableView("Couldn't open playlist", systemImage: "music.note.list", description: Text(message))
@@ -83,7 +83,10 @@ struct SpotifyPlaylistPreview: View {
 
 struct SharedPlaylistView: View {
     var initial: SharedPlaylist
+    /// A Spotify playlist being previewed: saving rebuilds it as a library playlist.
+    var spotifyImport = false
     @Environment(AppModel.self) private var app
+    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     @State private var message: String?
     @State private var ownCopy: SharedPlaylist?
@@ -92,10 +95,12 @@ struct SharedPlaylistView: View {
     @Environment(\.dismiss) private var dismiss
     private var missing: [SharedTrack] { playlist.tracks.filter { PlaylistMatches.shared.failed.contains(PlaylistMatches.key($0)) } }
     @State private var playback: Task<Void, Never>?
-    private var playlist: SharedPlaylist { app.social.state.playlists[initial.key] ?? initial }
+    private var playlist: SharedPlaylist { spotifyImport ? initial : app.social.state.playlists[initial.key] ?? initial }
     // Re-match when the playlist or the library changes, without joining every song into a string on each redraw.
     private var matchingRevision: String { playlist.key + ":" + String(playlist.revision) + ":" + String(app.library.libraryRevision) }
-    private var saved: Bool { app.social.state.playlists[initial.key] != nil }
+    private var saved: Bool { !spotifyImport && app.social.state.playlists[initial.key] != nil }
+    private var importJob: SpotifyImport.Job? { spotifyImport ? SpotifyImport.shared.jobs[SpotifyImport.sourceKey(initial)] : nil }
+    private var importedID: String? { spotifyImport ? SpotifyImport.shared.playlistID(for: initial, library: app.library) : nil }
 
     var body: some View {
         CollectionLayout(title: playlist.name,
@@ -125,6 +130,7 @@ struct SharedPlaylistView: View {
                     .text(.bodyS).foregroundStyle(p.secondary).padding(.horizontal, MediaLayout.inset).padding(.bottom, 12)
             }
             if let message { Text(message).text(.bodyS).foregroundStyle(p.secondary).padding(.horizontal, MediaLayout.inset).padding(.bottom, 12) }
+            importStatus
             LazyVStack(spacing: 0) {
                 ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { index, track in
                     if !PlaylistMatches.shared.failed.contains(PlaylistMatches.key(track)) {
@@ -176,7 +182,39 @@ struct SharedPlaylistView: View {
             }
     }
 
-    private var saveButton: some View {
+    /// "Matching 37 of 100…", then how many songs were added and how many couldn't be found.
+    @ViewBuilder private var importStatus: some View {
+        if let job = importJob {
+            VStack(alignment: .leading, spacing: 8) {
+                if job.finished {
+                    let added = job.total - job.unmatched
+                    Text("Added \(songCount(added)) to “\(playlist.name)”." + (job.unmatched > 0 ? " \(songCount(job.unmatched)) couldn't be found." : ""))
+                        .text(.bodyS).foregroundStyle(p.secondary)
+                    if let id = job.playlistID { Button("Open playlist") { router.go(.playlist(id)) }.text(.label).tint(p.accent) }
+                } else {
+                    ProgressView(value: Double(job.done), total: Double(max(job.total, 1))).tint(p.accent)
+                    Text("Matching \(min(job.done + 1, job.total)) of \(job.total)…").text(.bodyS).foregroundStyle(p.secondary)
+                }
+            }.padding(.horizontal, MediaLayout.inset).padding(.bottom, 12)
+        }
+    }
+
+    @ViewBuilder private var saveButton: some View {
+        if spotifyImport { importButton } else { sharedSaveButton }
+    }
+
+    private var importButton: some View {
+        let running = importJob.map { !$0.finished } ?? false
+        let existing = importedID != nil
+        return Button {
+            message = nil
+            SpotifyImport.shared.start(initial, app: app)
+        } label: { IconControlLabel(symbol: running ? "hourglass" : existing ? "arrow.triangle.2.circlepath" : "plus.circle") }
+            .disabled(running || initial.tracks.isEmpty)
+            .accessibilityLabel(existing ? "Update playlist in Your Library" : "Add to Your Library")
+    }
+
+    private var sharedSaveButton: some View {
         Button {
             do { try app.social.save(playlist); SharedSongMatch.prepare(playlist, app: app); message = "Saved in Your Library." } catch { message = error.localizedDescription }
         } label: { IconControlLabel(symbol: saved ? "checkmark.circle.fill" : "plus.circle", selected: saved) }
@@ -295,7 +333,7 @@ struct SpotifyImportView: View {
                     Text("Preview playlist").text(.label).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }.buttonStyle(.borderedProminent).tint(p.accent).disabled(!valid)
                 NavigationLink { SpotifyCodeScanView() } label: { Label("Scan a Spotify code", systemImage: "barcode.viewfinder") }.text(.label)
-                Text("Only public playlists are available. Some songs may be missing. Nothing is saved until you choose Save playlist on the preview.")
+                Text("Only public playlists are available. Choose Add to Your Library on the preview to rebuild it as your own playlist, using your songs or the online catalogue. Some songs may not be found.")
                     .text(.bodyS).foregroundStyle(p.secondary)
             }.padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
         }.background(p.background).navigationTitle("Add from Spotify").navigationBarTitleDisplayMode(.inline)
