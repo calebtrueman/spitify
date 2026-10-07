@@ -23,6 +23,20 @@ final class MusicStreams {
     @discardableResult func register(_ incoming: OnlineTrack) -> Song {
         var track = incoming
         if let previous = tracks[track.id] {
+            // A sparse copy (a song synced from another device or a shared playlist: no release or track
+            // number) never replaces the catalogue's details already here.
+            let sparse = (track.releaseID.isEmpty && !previous.releaseID.isEmpty) || (track.trackNumber <= 0 && previous.trackNumber > 0)
+            if sparse {
+                track.title = previous.title; track.artist = previous.artist
+                if !previous.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { track.album = previous.album }
+                if !previous.releaseID.isEmpty { track.releaseID = previous.releaseID }
+                track.albumArtist = previous.albumArtist ?? track.albumArtist
+                track.artistNames = previous.artistNames ?? track.artistNames
+                track.artwork = previous.artwork ?? track.artwork
+                track.trackNumber = previous.trackNumber; track.discNumber = previous.discNumber
+                track.explicit = previous.explicit ?? track.explicit
+            }
+            if track.durationMs <= 0 { track.durationMs = previous.durationMs }
             if track.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { track.album = previous.album }
             if track.releaseID.isEmpty { track.releaseID = previous.releaseID }
             if track.albumArtist == nil { track.albumArtist = previous.albumArtist }

@@ -97,6 +97,8 @@ struct Playlist: Identifiable, Hashable, Codable {
     var songIds: [String]
     var createdAt: Date
     var updatedAt: Date
+    /// Set for playlists imported from Spotify; synced as the playlist's description.
+    var description: String? = nil
 }
 
 /// Immutable grouped snapshot of the library.
