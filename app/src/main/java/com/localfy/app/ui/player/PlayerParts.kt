@@ -361,6 +361,7 @@ private fun ScrubbableRecord(song: Song?, modifier: Modifier) {
             spin.animateTo(spin.value + 360f, tween(9_000, easing = LinearEasing))
         }
     }
+    val seekTurn = rememberSeekTurn(song, dragging = { dragging })
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     Box(modifier.pointerInput(song?.id, state.durationMs) {
         var previous = 0.0
@@ -379,7 +380,8 @@ private fun ScrubbableRecord(song: Song?, modifier: Modifier) {
         detectDragGestures(onDragStart = { point ->
             if (state.durationMs > 0) {
                 dragging = true; previous = angle(point); total = 0.0
-                start = app.player.positionMs.value; baseAngle = spin.value; dragAngle = baseAngle; lastSeek = 0
+                start = app.player.positionMs.value; baseAngle = spin.value + seekTurn.value; dragAngle = baseAngle; lastSeek = 0
+                scope.launch { seekTurn.snapTo(0f) }
             }
         }, onDragEnd = { finish() }, onDragCancel = { finish() }) { change, _ ->
             change.consume()
@@ -402,8 +404,38 @@ private fun ScrubbableRecord(song: Song?, modifier: Modifier) {
             androidx.compose.ui.semantics.CustomAccessibilityAction("Back 10 seconds") { app.player.skipBy(-10_000); true },
         )
     }) {
-        VinylRecord(song, Modifier.fillMaxSize(), rotation = { (if (dragging) dragAngle else spin.value) % 360f })
+        VinylRecord(song, Modifier.fillMaxSize(), rotation = { (if (dragging) dragAngle else spin.value + seekTurn.value) % 360f })
     }
+}
+
+/**
+ * Turning the record moves the music, so moving the music turns the record: when the position jumps
+ * without the record being dragged (the progress bar, skip buttons, another device), it turns by the
+ * same 30 s per turn as scrubbing, forward clockwise, capped at three turns.
+ */
+@Composable
+private fun rememberSeekTurn(song: Song?, dragging: () -> Boolean): Animatable<Float, androidx.compose.animation.core.AnimationVector1D> {
+    val app = LocalApp.current
+    val still = LocalThemeSettings.current.reduceMotion
+    val turn = remember(song?.id) { Animatable(0f) }
+    LaunchedEffect(song?.id, still) {
+        if (still) return@LaunchedEffect
+        var lastPos = -1L; var lastAt = 0L; var quietUntil = 0L
+        app.player.positionMs.collect { pos ->
+            val now = System.currentTimeMillis()
+            val s = app.player.state.value
+            if (dragging()) quietUntil = now + 800 // the record's own seeks
+            else if (lastPos >= 0 && now > quietUntil) {
+                val expected = lastPos + if (s.isPlaying) ((now - lastAt) * s.speed).toLong() else 0L
+                val jump = pos - expected
+                if (kotlin.math.abs(jump) > 2_000) launch {
+                    turn.animateTo(turn.value + (jump / 30_000f * 360f).coerceIn(-1080f, 1080f), tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                }
+            }
+            lastPos = pos; lastAt = now
+        }
+    }
+    return turn
 }
 
 /** The light stays in place while the artwork's paper label turns beneath it. */

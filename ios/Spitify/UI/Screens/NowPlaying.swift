@@ -264,6 +264,11 @@ struct ScrubbableVinyl: View {
     @State private var total = 0.0
     @State private var start = 0.0
     @State private var lastSeek = Date.distantPast
+    /// Moving the music turns the record too: jumps not made by dragging it (the progress bar, skip buttons, another device).
+    @State private var seekTurn = 0.0
+    @State private var lastPosition = -1.0
+    @State private var lastPositionAt = Date()
+    @State private var quietUntil = Date.distantPast
 
     private var reducedMotion: Bool { theme.reduceMotion || systemReduceMotion }
 
@@ -273,7 +278,7 @@ struct ScrubbableVinyl: View {
     var body: some View {
         GeometryReader { geo in
             TimelineView(.animation(paused: !app.player.isPlaying || reducedMotion || dragging)) { context in
-                Vinyl(song: song, rotation: angle(at: context.date))
+                Vinyl(song: song, rotation: angle(at: context.date) + seekTurn)
             }
             .contentShape(Circle())
             .highPriorityGesture(DragGesture(minimumDistance: 2).updating($touching) { _, active, _ in active = true }.onChanged { value in
@@ -281,7 +286,7 @@ struct ScrubbableVinyl: View {
                 let x = value.location.x - geo.size.width / 2, y = value.location.y - geo.size.height / 2
                 let current = atan2(Double(y), Double(x))
                 if !dragging {
-                    rotation = angle(at: Date()); anchor = Date(); dragging = true
+                    rotation = angle(at: Date()) + seekTurn; seekTurn = 0; anchor = Date(); dragging = true
                     previousAngle = atan2(Double(value.startLocation.y - geo.size.height / 2), Double(value.startLocation.x - geo.size.width / 2))
                     total = 0; start = app.player.position
                 }
@@ -295,7 +300,7 @@ struct ScrubbableVinyl: View {
                 previousAngle = current
             }.onEnded { _ in
                 app.player.seek(VinylScrub.position(start, total, app.player.duration))
-                anchor = Date(); dragging = false
+                anchor = Date(); dragging = false; quietUntil = Date().addingTimeInterval(0.8)
             })
         }
         .accessibilityElement(children: .ignore)
@@ -313,7 +318,18 @@ struct ScrubbableVinyl: View {
         .onChange(of: touching) { _, active in
             if !active && dragging { anchor = Date(); dragging = false }
         }
-        .onChange(of: song.id) { _, _ in dragging = false; rotation = 0; anchor = Date() }
+        .onChange(of: app.player.position) { _, position in
+            // Same 30 s per turn as scrubbing, forward clockwise, at most three turns.
+            let now = Date()
+            if dragging { quietUntil = now.addingTimeInterval(0.8) }
+            else if lastPosition >= 0, now > quietUntil, !reducedMotion {
+                let expected = lastPosition + (app.player.isPlaying ? now.timeIntervalSince(lastPositionAt) * Double(app.player.speed) : 0)
+                let jump = position - expected
+                if abs(jump) > 2 { withAnimation(.easeOut(duration: 0.65)) { seekTurn += max(-1080, min(1080, jump / 30 * 360)) } }
+            }
+            lastPosition = position; lastPositionAt = now
+        }
+        .onChange(of: song.id) { _, _ in dragging = false; rotation = 0; seekTurn = 0; lastPosition = -1; anchor = Date() }
     }
 }
 
