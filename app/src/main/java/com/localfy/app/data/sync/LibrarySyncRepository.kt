@@ -55,6 +55,8 @@ interface LibraryHost {
     suspend fun localHistory(): List<Pair<String, JSONObject>>
     /** Retry pressed: forget earlier failed searches for these songs. */
     fun retrying(tracks: List<SharedTrack>) {}
+    /** True when a song of [collection] that wasn't applied is only waiting for its search (many songs came at once), not missing. */
+    fun waiting(collection: String, key: String): Boolean = false
     /** Platform state kept in the same file (e.g. which local songs had which key). */
     fun exportState(): JSONObject = JSONObject()
     fun importState(o: JSONObject) {}
@@ -101,6 +103,8 @@ class LibrarySyncRepository(
         val reportDebounce: Long = 2_000, val sendQuiet: Long = 3_000, val sendLongest: Long = 15_000, val saveEvery: Long = 2_000,
         val digestEvery: Long = 6 * 60 * 60_000L, val foregroundDigest: Long = 10 * 60_000L, val retryEvery: Long = 60 * 60_000L,
         val libraryRetry: Long = 10_000, val digestReply: Long = 60_000, val sendRetry: Long = 60_000,
+        /** Pause between passes over library songs still waiting for their search. */
+        val matchPass: Long = 2_000,
     )
 
     val me = link.me
@@ -113,6 +117,8 @@ class LibrarySyncRepository(
     private var starting = false
     /** Bumped when a change is applied to a topic, so a snapshot taken before it is never reported. */
     private val generations = HashMap<String, Long>()
+    /** The topic the host is applying changes to right now: a snapshot taken meanwhile may be half done. */
+    private var applyingTopic: String? = null
     private val dirtyTopics = LinkedHashSet<String>()
     private val explicitTopics = HashSet<String>()
     private var reportJob: Job? = null
@@ -132,6 +138,9 @@ class LibrarySyncRepository(
     private var linked = emptySet<String>()
     /** (collection, key) of songs that couldn't be matched on the last try. */
     private val unmatched = LinkedHashMap<Pair<String, String>, SharedTrack>()
+    /** (collection, key) of songs waiting for their search; matched a pass at a time by [queuedJob]. */
+    private val queued = HashSet<Pair<String, String>>()
+    private var queuedJob: Job? = null
 
     private fun spawn(block: suspend CoroutineScope.() -> Unit) = scope.launch(context, block = block)
 
@@ -232,16 +241,19 @@ class LibrarySyncRepository(
     private enum class Report { Done, NotLoaded, Raced }
 
     private suspend fun report(topic: String): Report {
+        if (topic == applyingTopic) { dirtyTopics += topic; return Report.Raced }
         val generation = generations[topic] ?: 0
         val snapshot = try { host.snapshot(topic) } catch (e: Exception) { if (e is CancellationException) throw e; null }
         if (snapshot == null) { dirtyTopics += topic; return Report.NotLoaded }
         // A change applied here meanwhile would be undone by this older snapshot.
-        if ((generations[topic] ?: 0) != generation) { dirtyTopics += topic; return Report.Raced }
+        if ((generations[topic] ?: 0) != generation || topic == applyingTopic) { dirtyTopics += topic; return Report.Raced }
         val explicit = explicitTopics.remove(topic)
         val playlistsBefore = if (topic == LibrarySync.PLAYLISTS) sync.present(LibrarySync.PLAYLISTS).keys else emptySet()
         val changed = HashSet<String>()
         // The playlist list goes first, so a deleted playlist's songs are forgotten rather than emptied.
         snapshot.entries.sortedBy { if (it.key == LibrarySync.PLAYLISTS) 0 else 1 }.forEach { (collection, items) ->
+            // Replaced by songs: reporting it (perhaps empty) would remove every saved stream on 1.0.26 devices.
+            if (collection == LibrarySync.SAVED_TRACKS) return@forEach
             val entries = collection.startsWith("playlist:")
             if (entries && collection.removePrefix("playlist:") !in sync.present(LibrarySync.PLAYLISTS)) return@forEach
             // A playlist's songs come straight from the database: emptying one is a real edit.
@@ -257,7 +269,12 @@ class LibrarySyncRepository(
         gone.forEach { sync.forget(LibrarySync.playlist(it)); playlistIds.forget(it) }
     }
 
-    private fun topicOf(collection: String) = if (collection.startsWith("playlist:")) LibrarySync.PLAYLISTS else collection
+    /** savedTracks (from 1.0.26 devices) is applied to the library's songs, so it belongs to that topic. */
+    private fun topicOf(collection: String) = when {
+        collection.startsWith("playlist:") -> LibrarySync.PLAYLISTS
+        collection == LibrarySync.SAVED_TRACKS -> LibrarySync.SONGS
+        else -> collection
+    }
 
     // ---- Sending ----
 
@@ -380,15 +397,19 @@ class LibrarySyncRepository(
                 for ((collection, list) in groups) {
                     applying -= list.size
                     if (collection.startsWith("playlist:") && collection.removePrefix("playlist:") !in sync.present(LibrarySync.PLAYLISTS)) continue
-                    val done = try { host.apply(collection, list, sync.present(collection)) } catch (e: Exception) { if (e is CancellationException) throw e; emptyList() }
-                    val doneKeys = done.map { it.key }.toSet()
                     val topic = topicOf(collection)
+                    applyingTopic = topic
+                    val done = try { host.apply(collection, list, sync.present(collection)) } catch (e: Exception) { if (e is CancellationException) throw e; emptyList() }
+                    finally { applyingTopic = null }
+                    val doneKeys = done.map { it.key }.toSet()
                     if (done.isNotEmpty()) generations[topic] = (generations[topic] ?: 0) + 1
-                    done.forEach { sync.applied(it); unmatched.remove(it.collection to it.key) }
+                    done.forEach { sync.applied(it); unmatched.remove(it.collection to it.key); queued.remove(it.collection to it.key) }
                     list.filter { it.key !in doneKeys && it.present && isSongCollection(it.collection) }.forEach { change ->
-                        LibrarySync.track(change.value)?.let { unmatched[change.collection to change.key] = it }
+                        val id = change.collection to change.key
+                        if (host.waiting(change.collection, change.key)) { queued += id; unmatched.remove(id) }
+                        else { queued.remove(id); LibrarySync.track(change.value)?.let { unmatched[id] = it } }
                     }
-                    list.filter { !it.present }.forEach { unmatched.remove(it.collection to it.key) }
+                    list.filter { !it.present }.forEach { unmatched.remove(it.collection to it.key); queued.remove(it.collection to it.key) }
                     // Report again afterwards: where this device keeps something else (newer progress, a value it
                     // can't hold exactly), that becomes a new change and the other devices follow.
                     if (done.isNotEmpty() && topic in host.topics) dirtyTopics += topic
@@ -397,7 +418,24 @@ class LibrarySyncRepository(
             }
             markSaved()
             if (dirtyTopics.isNotEmpty()) scheduleReport(restart = false)
+            if (queued.isNotEmpty()) scheduleQueued()
         } finally { applying = maxOf(0, applying); publish() }
+    }
+
+    /** The next pass over library songs waiting for their search, soon (not the hourly retry), and only those collections. */
+    private fun scheduleQueued() {
+        if (queuedJob?.isActive == true) return
+        queuedJob = spawn {
+            delay(timing.matchPass)
+            queuedJob = null
+            // Only the waiting songs (not every pending item: comparing thousands of values each pass adds up).
+            val byCollection = queued.groupBy({ it.first }, { it.second })
+            val changes = byCollection.flatMap { (c, keys) -> val present = sync.present(c); keys.mapNotNull { k -> present[k]?.let { SyncChange(c, k, true, it) } } }
+            // Removed meanwhile: no longer wanted.
+            queued.retainAll(changes.map { it.collection to it.key }.toSet())
+            apply(changes)
+            publish()
+        }
     }
 
     /** Items received but not made true here yet: a song that wasn't found, a show that didn't load. */
@@ -408,7 +446,8 @@ class LibrarySyncRepository(
             .sortedBy { if (it == LibrarySync.PLAYLISTS) 0 else 1 }.flatMap(sync::pending)
         apply(pending)
         // Unmatched entries that no longer are wanted (removed elsewhere) drop off the list.
-        unmatched.keys.retainAll(sync.collections().flatMap { c -> sync.pending(c).map { c to it.key } }.toSet())
+        val stillPending = sync.collections().flatMap { c -> sync.pending(c).map { c to it.key } }.toSet()
+        unmatched.keys.retainAll(stillPending); queued.retainAll(stillPending)
         publish()
     }
 
@@ -420,7 +459,7 @@ class LibrarySyncRepository(
     }
 
     private fun publish() {
-        _status.value = LibrarySyncStatus(started, dirtyDocs.size + applying, lastSync, unmatched.values.distinctBy { LibrarySync.trackKey(it) }.take(500))
+        _status.value = LibrarySyncStatus(started, dirtyDocs.size + applying + queued.size, lastSync, unmatched.values.distinctBy { LibrarySync.trackKey(it) }.take(500))
     }
 
     /** Runs [block] with the sync state, on its thread. */
@@ -430,7 +469,7 @@ class LibrarySyncRepository(
         const val DOC_LIFETIME = 60L * 24 * 60 * 60_000
         const val DIGEST_LIFETIME = 2L * 24 * 60 * 60_000
         /** Collections whose items are songs that must be matched here. */
-        val SONG_COLLECTIONS = setOf(LibrarySync.LIKED, LibrarySync.SAVED_TRACKS, LibrarySync.HIDDEN_SONGS)
+        val SONG_COLLECTIONS = setOf(LibrarySync.LIKED, LibrarySync.SONGS, LibrarySync.SAVED_TRACKS, LibrarySync.HIDDEN_SONGS)
         fun isSongCollection(collection: String) = collection in SONG_COLLECTIONS || collection.startsWith("playlist:")
 
         /**
