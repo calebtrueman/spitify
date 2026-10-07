@@ -37,6 +37,8 @@ class LocalfyApp : Application(), SingletonImageLoader.Factory {
             com.localfy.app.data.meta.FileTags.recover(this@LocalfyApp)
             musicDownloads.start()
         }
+        // Spotify imports kept as shared playlists by older versions become library playlists (once).
+        spotifyImports.migrateOnce()
     }
 
     val incomingSocialLink = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -63,6 +65,8 @@ class LocalfyApp : Application(), SingletonImageLoader.Factory {
     val artistFollows by lazy { com.localfy.app.data.music.ArtistFollows(this) }
     val rooms by lazy { com.localfy.app.data.social.ListeningRooms(this) }
     val social by lazy { com.localfy.app.data.social.SocialRepository(this, appScope) }
+    /** "Add from Spotify": Spotify playlists rebuilt as library playlists. */
+    val spotifyImports by lazy { com.localfy.app.data.social.SpotifyImports(this) }
     private val linkedDevices by lazy { com.localfy.app.data.social.AndroidDevices(this) }
     /** Your other devices: "Playing on …", remote control and continue where you left off. */
     val devices get() = linkedDevices.sync
