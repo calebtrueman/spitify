@@ -19,6 +19,11 @@ object DesktopSettings {
     val closeToTray: StateFlow<Boolean> = _closeToTray.asStateFlow()
     fun setCloseToTray(value: Boolean) { prefs.edit { putBoolean("closeToTray", value) }; _closeToTray.value = value }
 
+    /** Discord "Listening to Spitify" (only when Discord runs on this computer). */
+    private val _discordPresence = MutableStateFlow(prefs.getBoolean("discordPresence", true))
+    val discordPresence: StateFlow<Boolean> = _discordPresence.asStateFlow()
+    fun setDiscordPresence(value: Boolean) { prefs.edit { putBoolean("discordPresence", value) }; _discordPresence.value = value }
+
     /** Whether the Now Playing pane is shown on the right. */
     private val _paneVisible = MutableStateFlow(prefs.getBoolean("paneVisible", true))
     val paneVisible: StateFlow<Boolean> = _paneVisible.asStateFlow()

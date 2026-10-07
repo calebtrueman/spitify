@@ -36,6 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.localfy.app.data.social.SocialRules
+import kotlinx.coroutines.flow.combine
+import com.localfy.app.playback.DiscordPresence
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -178,6 +181,30 @@ class LocalfyApp {
         deviceSync.start()
         librarySync.start()
         ioScope.launch { musicDownloads.start() }
+        if (DISCORD_CLIENT_ID.isNotEmpty()) startDiscord()
+    }
+
+    /** Discord "Listening to Spitify": this computer's music, or a linked device's when this one is idle. */
+    private fun startDiscord() {
+        val discord = DiscordPresence(DISCORD_CLIENT_ID, ioScope)
+        appScope.launch(Dispatchers.Default) {
+            combine(player.state, player.positionMs, deviceSync.revision, com.localfy.app.ui.DesktopSettings.discordPresence) { s, pos, _, on ->
+                if (!on) return@combine null
+                val now = SocialRules.now
+                val song = s.currentId?.takeIf { s.isPlaying }?.let(::resolve)
+                if (song != null) {
+                    val speed = s.speed.coerceAtLeast(0.25f)
+                    val start = now - (pos / speed).toLong()
+                    DiscordPresence.Listening(song.title, song.artist, song.album, song.artUrl?.takeIf { it.startsWith("https://") },
+                        start, s.durationMs.takeIf { it > 0 }?.let { start + (it / speed).toLong() })
+                } else deviceSync.shown(now)?.takeIf { it.playing }?.let { remote ->
+                    val track = remote.current ?: return@let null
+                    val start = now - deviceSync.position(remote, now)
+                    DiscordPresence.Listening(track.title, track.artist, track.album, track.artwork, start,
+                        track.durationMs.takeIf { it > 0 }?.let { start + it }, device = remote.name)
+                }
+            }.collect { discord.update(it) }
+        }
     }
 
     /** Saves the queue position and every pending store before the process exits. */
@@ -222,6 +249,12 @@ class LocalfyApp {
     }
 
     companion object {
+        /**
+         * The Discord application behind "Listening to Spitify" (discord.com/developers › Applications).
+         * Empty turns Discord presence off.
+         */
+        const val DISCORD_CLIENT_ID = ""
+
         /** The one app instance (the desktop has no Application object to hang it on). */
         val instance: LocalfyApp by lazy { LocalfyApp() }
     }

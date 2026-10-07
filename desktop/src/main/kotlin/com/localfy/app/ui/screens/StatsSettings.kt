@@ -128,6 +128,7 @@ fun SettingsScreen() {
     val lyricsFolder by app.lyrics.folder.collectAsStateWithLifecycle()
     val startMinimized by com.localfy.app.ui.DesktopSettings.startMinimized.collectAsStateWithLifecycle()
     val closeToTray by com.localfy.app.ui.DesktopSettings.closeToTray.collectAsStateWithLifecycle()
+    val discordPresence by com.localfy.app.ui.DesktopSettings.discordPresence.collectAsStateWithLifecycle()
     val trayAvailable = androidx.compose.runtime.remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
@@ -241,6 +242,7 @@ fun SettingsScreen() {
         item {
             Column(Modifier.padding(horizontal = 16.dp)) {
                 SwitchRow("Start minimised", "Open Spitify in the background when it starts", startMinimized, com.localfy.app.ui.DesktopSettings::setStartMinimized)
+                if (com.localfy.app.LocalfyApp.DISCORD_CLIENT_ID.isNotEmpty()) SwitchRow("Show what you're listening to on Discord", "The song, artist and cover on your Discord profile, like Spotify, including music playing on your linked devices", discordPresence, com.localfy.app.ui.DesktopSettings::setDiscordPresence)
                 if (trayAvailable) SwitchRow("Keep playing in the tray when closed", "Closing the window keeps the music going; quit from the tray icon", closeToTray, com.localfy.app.ui.DesktopSettings::setCloseToTray)
             }
         }
