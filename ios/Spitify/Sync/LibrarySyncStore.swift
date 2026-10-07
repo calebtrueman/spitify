@@ -57,7 +57,7 @@ final class LibrarySyncStore {
         var devices: @MainActor () -> [String]
     }
 
-    static let groups = [LibrarySync.liked, LibrarySync.savedTracks, LibrarySync.followedArtists, LibrarySync.hiddenSongs, LibrarySync.hiddenArtists,
+    static let groups = [LibrarySync.liked, LibrarySync.songs, LibrarySync.followedArtists, LibrarySync.hiddenSongs, LibrarySync.hiddenArtists,
                          LibrarySync.hiddenMixes, LibrarySync.podcasts, LibrarySync.progress, LibrarySync.playlists, "stats", LibrarySync.profile,
                          LibrarySync.friends, LibrarySync.savedShared, LibrarySync.settings]
     private static let day: Int64 = 24 * 60 * 60 * 1000
