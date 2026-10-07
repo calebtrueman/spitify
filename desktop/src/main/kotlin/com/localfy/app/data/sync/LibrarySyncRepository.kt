@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
@@ -198,6 +199,9 @@ class LibrarySyncRepository(
         watch(profiles.profile, PROFILE)
         watch(social.revision, FRIENDS, SAVED_SHARED)
         watch(settings.changes, SETTINGS)
+        // Song collections wait for the first scan. An empty or unchanged library emits nothing when that
+        // scan ends, so report them once it has.
+        scope.launch(Dispatchers.Default) { library.scanned.first { it }; report(SONG_COLLECTIONS.toList()) }
         scope.launch(Dispatchers.Default) {
             podcasts.resume.debounce(reportDelay).conflate().collect {
                 val wait = lastProgressReport + PROGRESS_EVERY - SocialRules.now
