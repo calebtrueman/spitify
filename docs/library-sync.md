@@ -66,7 +66,8 @@ artists.
 | Collection | Key | Value | Notes |
 |---|---|---|---|
 | `liked` | `trackKey` | `{track, _addedAt}` | Liked Songs. Order is by `_addedAt`, newest first. |
-| `savedTracks` | `trackKey` | `{track, _addedAt}` | Online songs saved to Your Library (`MusicStreams.saved`). |
+| `songs` | `trackKey` | `{track, _addedAt}` | **Every song in the music library** on this device: local files, downloads and saved streams (not podcasts or audiobooks). A device that receives a song it doesn't have adds it to its library as a saved stream, so the libraries match without copying files. See "Library songs" below. |
+| `savedTracks` | `trackKey` | `{track, _addedAt}` | 1.0.26 only. It's still applied when received (treated like `songs`), but no longer reported: never call `report` for it again, because reporting it empty would remove every saved stream elsewhere. |
 | `savedAlbums` | `"m:" + catalogue album id` | `{_album: {id, title, artist, artwork, year}, _addedAt}` | If the platform has saved online albums. |
 | `followedArtists` | catalogue artist id | `{_artist: {id, name, artwork}}` | Follows from `ArtistFollows`. |
 | `hiddenSongs` | `trackKey` | `{track}` | |
@@ -126,6 +127,33 @@ defaults would win as the newest change.
 
 **Mass removals.** Explicit user actions that clear a collection report with `allowMassRemoval = true`.
 Examples: "Bring back deleted mixes" and "Show hidden again".
+
+### Library songs (`songs`)
+
+**Report:** every music song in the library, keyed by `trackKey`:
+- local files and downloads;
+- saved streams, including the ones added because another device has them.
+
+Leave out podcasts, audiobooks and hidden songs. Set `track.sourceID` when it's known, so other
+devices can register the stream without a search.
+
+**Apply an addition:**
+1. If a local song (file or download) has the key, it's already there: call `applied`.
+2. Otherwise, register the stream and add it to the saved streams, so it shows in All Songs, its
+   album and its artist. Then call `applied`.
+3. If no stream can be found yet, leave it pending. It appears under "Couldn't find on this device".
+
+**Apply a removal:**
+- If this device has the song only as a saved stream, remove it from the saved streams, then call
+  `applied`.
+- If the song is a local file or download here, **do nothing and don't call `applied`**. A file is
+  never deleted from another device. The song stays in this device's library while the file is
+  here, and the removal is remembered.
+- If there's no such song here, call `applied`.
+
+**Matching many songs:** a first link can bring thousands of songs. Match them in the background, at
+most 4 at a time. Prefer `sourceID`, so no search is needed. Retry unmatched songs at most once an
+hour.
 
 ### Playlist ids
 

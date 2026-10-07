@@ -178,6 +178,8 @@ class LibrarySync(val me: String, private val clock: () -> Long = { SocialRules.
 
     companion object {
         const val LIKED = "liked"
+        /** Every song in the music library: local files, downloads and saved streams (replaces [SAVED_TRACKS]). */
+        const val SONGS = "songs"
         const val SAVED_TRACKS = "savedTracks"
         const val SAVED_ALBUMS = "savedAlbums"
         const val FOLLOWED_ARTISTS = "followedArtists"
@@ -200,7 +202,7 @@ class LibrarySync(val me: String, private val clock: () -> Long = { SocialRules.
         const val MASS_REMOVAL_MIN = 20
         const val HISTORY_DAYS = 180
 
-        private val FIXED = setOf(LIKED, SAVED_TRACKS, SAVED_ALBUMS, FOLLOWED_ARTISTS, HIDDEN_SONGS, HIDDEN_ARTISTS, HIDDEN_MIXES, PODCASTS, PROGRESS, PLAYLISTS, HISTORY, PROFILE, FRIENDS, SAVED_SHARED, SETTINGS)
+        private val FIXED = setOf(LIKED, SONGS, SAVED_TRACKS, SAVED_ALBUMS, FOLLOWED_ARTISTS, HIDDEN_SONGS, HIDDEN_ARTISTS, HIDDEN_MIXES, PODCASTS, PROGRESS, PLAYLISTS, HISTORY, PROFILE, FRIENDS, SAVED_SHARED, SETTINGS)
 
         /** Settings that follow you between devices. Everything else (EQ, folders, device name, window) stays per device. */
         val SYNCED_SETTINGS = setOf(
@@ -214,7 +216,7 @@ class LibrarySync(val me: String, private val clock: () -> Long = { SocialRules.
         fun isGrowOnly(name: String) = name == HISTORY
 
         private fun shards(collection: String) = when {
-            collection == HISTORY -> 16
+            collection == HISTORY || collection == SONGS -> 16
             collection == LIKED || collection == PROGRESS || collection.startsWith("stats:") -> 8
             collection == SAVED_TRACKS || collection.startsWith("playlist:") -> 4
             collection == PLAYLISTS -> 8 // covers ride along: up to 24 KB each

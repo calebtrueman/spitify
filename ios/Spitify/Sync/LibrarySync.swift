@@ -278,6 +278,8 @@ final class LibrarySync: @unchecked Sendable {
     // MARK: Shared rules
 
     static let liked = "liked"
+    /// Every song in the music library: local files, downloads and saved streams (replaces `savedTracks`).
+    static let songs = "songs"
     static let savedTracks = "savedTracks"
     static let savedAlbums = "savedAlbums"
     static let followedArtists = "followedArtists"
@@ -300,7 +302,7 @@ final class LibrarySync: @unchecked Sendable {
     static let massRemovalMin = 20
     static let historyDays = 180
 
-    private static let fixed: Set<String> = [liked, savedTracks, savedAlbums, followedArtists, hiddenSongs, hiddenArtists, hiddenMixes, podcasts, progress, playlists, history, profile, friends, savedShared, settings]
+    private static let fixed: Set<String> = [liked, songs, savedTracks, savedAlbums, followedArtists, hiddenSongs, hiddenArtists, hiddenMixes, podcasts, progress, playlists, history, profile, friends, savedShared, settings]
 
     /// Settings that follow you between devices. Everything else (EQ, folders, device name, window) stays per device.
     static let syncedSettings: Set<String> = [
@@ -315,7 +317,7 @@ final class LibrarySync: @unchecked Sendable {
     static func isGrowOnly(_ name: String) -> Bool { name == history }
 
     private static func shards(_ collection: String) -> Int {
-        if collection == history { return 16 }
+        if collection == history || collection == songs { return 16 }
         if collection == liked || collection == progress || collection.hasPrefix("stats:") { return 8 }
         if collection == savedTracks || collection.hasPrefix("playlist:") { return 4 }
         if collection == playlists { return 8 } // covers ride along: up to 24 KB each
