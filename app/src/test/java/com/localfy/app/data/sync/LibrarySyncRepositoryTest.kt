@@ -6,6 +6,8 @@ import com.localfy.app.data.sync.LibrarySync.Companion.HISTORY
 import com.localfy.app.data.sync.LibrarySync.Companion.LIKED
 import com.localfy.app.data.sync.LibrarySync.Companion.PLAYLISTS
 import com.localfy.app.data.sync.LibrarySync.Companion.PROGRESS
+import com.localfy.app.data.sync.LibrarySync.Companion.SAVED_TRACKS
+import com.localfy.app.data.sync.LibrarySync.Companion.SONGS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -40,10 +42,31 @@ class LibrarySyncRepositoryTest {
         }
     }
 
-    /** A library like the phone's: likes, playlists, listening progress and history, plus which songs it can find. */
-    private class Library(val songs: MutableSet<String>) : LibraryHost {
+    /**
+     * A library like the phone's: likes, playlists, listening progress and history, plus which songs it
+     * can find. Its songs are local [files] and saved [streams]; the `songs` collection runs through the
+     * real [LibrarySongs] rules, with a catalogue search that finds the [songs] keys.
+     */
+    private class Library(val songs: MutableSet<String>, clock: () -> Long) : LibraryHost {
         lateinit var repo: LibrarySyncRepository
         var loaded = true
+        val files = linkedMapOf<String, SharedTrack>()
+        val streams = linkedMapOf<String, SharedTrack>()
+        /** A broken host that still reports savedTracks: the engine must not send it. */
+        var legacySavedTracks = false
+        var searches = 0; var searching = 0; var mostSearching = 0
+        val rules = LibrarySongs(object : LibrarySongs.Shelf<SharedTrack> {
+            override suspend fun view() = LibrarySongs.View(files.keys.toSet(), streams.mapValues { listOf(it.value) })
+            override suspend fun byId(key: String, track: SharedTrack) = track.takeIf { it.sourceID != null }
+            override suspend fun search(key: String, track: SharedTrack): LibrarySongs.Found<SharedTrack>? {
+                searches++; searching++; mostSearching = maxOf(mostSearching, searching)
+                try { repeat(3) { yield() } } finally { searching-- }
+                return if (key in songs) LibrarySongs.Found.Stream(track) else null
+            }
+            override suspend fun save(streams: List<SharedTrack>) { streams.forEach { this@Library.streams[LibrarySync.trackKey(it)] = it }; repo.changed(SONGS) }
+            override suspend fun unsave(streams: List<SharedTrack>) { streams.forEach { this@Library.streams.remove(LibrarySync.trackKey(it)) }; repo.changed(SONGS) }
+        }, clock)
+        override fun waiting(collection: String, key: String) = rules.waiting(key)
         val liked = linkedMapOf<String, JSONObject>()
         val playlists = linkedMapOf<Long, Pair<String, MutableList<SharedTrack>>>()
         val progress = mutableMapOf<String, JSONObject>()
@@ -53,13 +76,17 @@ class LibrarySyncRepositoryTest {
         private var nextId = 1L
         override suspend fun load() = stored
         override fun save(json: String) { stored = json }
-        override val topics = setOf(LIKED, PLAYLISTS, PROGRESS)
+        override val topics = setOf(LIKED, PLAYLISTS, PROGRESS, SONGS)
         override fun remoteStats(byDevice: Map<String, Map<String, JSONObject>>) { remote = byDevice }
         override suspend fun localHistory() = emptyList<Pair<String, JSONObject>>()
 
         override suspend fun snapshot(topic: String): Map<String, Map<String, JSONObject>>? = when (topic) {
             LIKED -> if (!loaded) null else mapOf(LIKED to liked.mapValues { JSONObject(it.value.toString()) })
             PROGRESS -> mapOf(PROGRESS to progress.mapValues { JSONObject(it.value.toString()) })
+            SONGS -> if (!loaded) null else buildMap {
+                put(SONGS, (files.entries + streams.entries).associate { (k, t) -> k to JSONObject().put("track", t.copy(id = k).json()).put("_addedAt", 1) })
+                if (legacySavedTracks) put(SAVED_TRACKS, streams.mapValues { LibrarySync.trackValue(it.value) })
+            }
             PLAYLISTS -> if (!loaded) null else buildMap {
                 val ids = playlists.keys.associateWith { repo.playlistIds.global(it) }
                 put(PLAYLISTS, playlists.entries.associate { (id, p) -> ids.getValue(id) to JSONObject().put("name", p.first) })
@@ -94,6 +121,7 @@ class LibrarySyncRepositoryTest {
                 }
             }
             collection == HISTORY -> changes.onEach { heard += it.value!! }
+            collection == SONGS || collection == SAVED_TRACKS -> rules.apply(changes)
             collection == PROGRESS -> changes.onEach { c ->
                 val local = progress[c.key]
                 // Newer wins: this device's later listen stays, and goes out again as the newer one.
@@ -110,9 +138,9 @@ class LibrarySyncRepositoryTest {
     private fun liked(vararg titles: String) = titles.associate { key(it) to LibrarySync.trackValue(song(it)).put("_addedAt", 1) }
 
     private fun CoroutineScope.device(bus: Bus, id: String, vararg findable: String): Device {
-        val library = Library(findable.map(::key).toMutableSet())
+        val library = Library(findable.map(::key).toMutableSet()) { now }
         val link = Link(id, bus)
-        val timing = LibrarySyncRepository.Timing(reportDebounce = 0, sendQuiet = 0, sendLongest = 0, saveEvery = 0, libraryRetry = 0, digestReply = 0, sendRetry = 1_000_000)
+        val timing = LibrarySyncRepository.Timing(reportDebounce = 0, sendQuiet = 0, sendLongest = 0, saveEvery = 0, libraryRetry = 0, digestReply = 0, sendRetry = 1_000_000, matchPass = 0)
         // The clock moves on every read, like a real one.
         val repo = LibrarySyncRepository(link, library, this, { ++now }, timing, EmptyCoroutineContext)
         library.repo = repo
@@ -267,6 +295,156 @@ class LibrarySyncRepositoryTest {
         again.repo.startNow(); settle()
         assertEquals(mac.repo.sync.digest(), again.repo.sync.digest())
         assertEquals(mac.repo.playlistIds.json().toString(), again.repo.playlistIds.json().toString())
+    }
+
+    // ---- Library songs ----
+
+    private fun file(title: String, sourceID: String? = null) = song(title).copy(sourceID = sourceID)
+    private fun Library.addFiles(vararg tracks: SharedTrack) = tracks.forEach { files[LibrarySync.trackKey(it)] = it }
+
+    /** Lets every pass of matching run (each pass searches a few dozen songs). */
+    private suspend fun settleUntil(done: () -> Boolean) { repeat(500) { if (done()) return; settle() } }
+
+    @Test fun eachDevicesLocalSongsAppearOnTheOtherAsStreams() = test {
+        val bus = Bus()
+        val phone = device(bus, a, "Phone song", "Mac song"); val mac = device(bus, b, "Phone song", "Mac song")
+        phone.library.addFiles(file("Phone song"))
+        mac.library.addFiles(file("Mac song"))
+        link(phone, mac)
+        // A local song on the phone shows on the Mac as a saved stream, and the other way round.
+        assertEquals(setOf(key("Phone song")), mac.library.streams.keys)
+        assertEquals(setOf(key("Mac song")), phone.library.streams.keys)
+        // Files never move.
+        assertEquals(setOf(key("Mac song")), mac.library.files.keys)
+        assertEquals(setOf(key("Phone song")), phone.library.files.keys)
+        assertEquals(setOf(key("Phone song"), key("Mac song")), phone.repo.sync.present(SONGS).keys)
+        assertEquals(phone.repo.sync.digest(), mac.repo.sync.digest())
+        // Converged: reporting again sends nothing.
+        val before = bus.sent.size
+        phone.repo.changed(SONGS); mac.repo.changed(SONGS); settle()
+        assertEquals(before, bus.sent.size)
+    }
+
+    @Test fun removingAStreamedCopyNeverTouchesTheOtherDevicesFile() = test {
+        val bus = Bus()
+        val phone = device(bus, a, "Mac song"); val mac = device(bus, b)
+        mac.library.addFiles(file("Mac song"))
+        link(phone, mac)
+        assertTrue(key("Mac song") in phone.library.streams)
+        now += 10_000
+        phone.library.streams.remove(key("Mac song")); phone.repo.changed(SONGS); settle()
+        // The Mac keeps its file and the song stays in its library, even when it reports again.
+        assertTrue(key("Mac song") in mac.library.files)
+        mac.repo.changed(SONGS); phone.repo.changed(SONGS); settle()
+        assertTrue(key("Mac song") in mac.library.files)
+        // The removal is remembered: the streamed copy doesn't come back to the phone.
+        assertFalse(key("Mac song") in phone.library.streams)
+        assertFalse(key("Mac song") in phone.repo.sync.present(SONGS))
+    }
+
+    @Test fun removingALocalSongRemovesTheStreamedCopyElsewhere() = test {
+        val bus = Bus()
+        val phone = device(bus, a); val mac = device(bus, b, "Phone song", "Keep")
+        phone.library.addFiles(file("Phone song"), file("Keep"))
+        link(phone, mac)
+        assertEquals(setOf(key("Phone song"), key("Keep")), mac.library.streams.keys)
+        now += 10_000
+        phone.library.files.remove(key("Phone song")); phone.repo.changed(SONGS); settle()
+        assertEquals(setOf(key("Keep")), mac.library.streams.keys)
+        assertFalse(key("Phone song") in mac.repo.sync.present(SONGS))
+    }
+
+    @Test fun songsThatCantBeFoundAreListedAndNotRemoved() = test {
+        val bus = Bus()
+        val phone = device(bus, a); val mac = device(bus, b, "Common")
+        phone.library.addFiles(file("Common"), file("Rare"))
+        link(phone, mac)
+        assertEquals(setOf(key("Common")), mac.library.streams.keys)
+        assertEquals(listOf("Rare"), mac.repo.status.value.unmatched.map { it.title })
+        assertEquals(0, mac.repo.status.value.syncing)
+        mac.repo.changed(SONGS); settle()
+        assertTrue(key("Rare") in phone.repo.sync.present(SONGS))
+        // A failed search isn't repeated on every library change: at most once an hour.
+        val searches = mac.library.searches
+        mac.repo.libraryChanged(); settle()
+        assertEquals(searches, mac.library.searches)
+        now += 61 * 60_000; mac.library.songs += key("Rare"); mac.repo.libraryChanged(); settle()
+        assertTrue(key("Rare") in mac.library.streams)
+        assertTrue(mac.repo.status.value.unmatched.isEmpty())
+    }
+
+    @Test fun savedTracksFromA1026DeviceIsAppliedButNeverReported() = test {
+        val bus = Bus()
+        val c = "c".repeat(64)
+        val mac = device(bus, b, "Old saved")
+        mac.library.addFiles(file("Mac file"))
+        mac.library.legacySavedTracks = true
+        mac.repo.startNow(); settle()
+        mac.link.linked = setOf(c); mac.repo.devicesChanged(mac.link.linked); settle()
+        // A 1.0.26 phone: its saved streams travel as savedTracks.
+        val old = LibrarySync(c) { ++now }
+        fun send() = old.digest().keys.filter { it.startsWith(SAVED_TRACKS) }.forEach { name ->
+            mac.repo.receive(c, SocialPacket.parse(JSONObject(SocialPacket("syncDoc", old.doc(name)).json().toString())), true)
+        }
+        old.report(SAVED_TRACKS, mapOf(
+            key("By id") to LibrarySync.trackValue(file("By id", "12345")).put("_addedAt", 1),
+            key("Old saved") to LibrarySync.trackValue(file("Old saved")).put("_addedAt", 1),
+            key("Mac file") to LibrarySync.trackValue(file("Mac file")).put("_addedAt", 1),
+        ))
+        send(); settle()
+        assertEquals(setOf(key("By id"), key("Old saved")), mac.library.streams.keys)
+        // Only "Old saved" needed a search: the catalogue id registers the other one.
+        assertEquals(1, mac.library.searches)
+        // They're part of this device's library now, so they go out as songs.
+        assertTrue(mac.repo.sync.present(SONGS).keys.containsAll(setOf(key("By id"), key("Old saved"), key("Mac file"))))
+        // Removed there: the saved streams go, the file stays.
+        now += 10_000
+        old.report(SAVED_TRACKS, emptyMap(), allowMassRemoval = true); send(); settle()
+        assertTrue(mac.library.streams.isEmpty())
+        assertEquals(setOf(key("Mac file")), mac.library.files.keys)
+        // Nothing reports savedTracks again, even a host that still includes it in a snapshot.
+        mac.repo.changed(SONGS); settle()
+        assertTrue(bus.sent.none { it.contains("sync:$SAVED_TRACKS") })
+        assertTrue(mac.repo.sync.present(SAVED_TRACKS).isEmpty())
+    }
+
+    @Test fun noSavedTracksReportsGoOut() = test {
+        val bus = Bus()
+        val phone = device(bus, a, "Mac song"); val mac = device(bus, b)
+        phone.library.legacySavedTracks = true; mac.library.legacySavedTracks = true
+        phone.library.streams[key("Streamed")] = file("Streamed", "777")
+        mac.library.addFiles(file("Mac song"))
+        link(phone, mac)
+        assertTrue(key("Streamed") in mac.library.streams)
+        assertTrue(bus.sent.any { it.contains("sync:$SONGS#") })
+        assertTrue(bus.sent.none { it.contains(SAVED_TRACKS) })
+        assertFalse(SAVED_TRACKS in phone.repo.sync.collections())
+        assertFalse(SAVED_TRACKS in mac.repo.sync.collections())
+    }
+
+    @Test fun threeThousandSongLibrariesCombineWithoutAFloodOfSearches() = test {
+        val bus = Bus()
+        val phoneTitles = (1..3000).map { "Phone $it" }; val macTitles = (1..3000).map { "Mac $it" }
+        val all = (phoneTitles + macTitles).toTypedArray()
+        val phone = device(bus, a, *all); val mac = device(bus, b, *all)
+        // Half the phone's songs are downloads (they carry a catalogue id); the rest are plain files.
+        phone.library.addFiles(*phoneTitles.mapIndexed { i, t -> file(t, if (i % 2 == 0) "${100_000 + i}" else null) }.toTypedArray())
+        mac.library.addFiles(*macTitles.map { file(it) }.toTypedArray())
+        val started = System.nanoTime()
+        link(phone, mac)
+        settleUntil { phone.library.streams.size == 3000 && mac.library.streams.size == 3000 }
+        assertEquals(3000, phone.library.streams.size)
+        assertEquals(3000, mac.library.streams.size)
+        // Downloads matched by id, without a search; never more than four searches at once.
+        assertEquals(1500, mac.library.searches)
+        assertEquals(3000, phone.library.searches)
+        assertTrue(phone.library.mostSearching <= 4 && mac.library.mostSearching <= 4)
+        assertEquals(6000, phone.repo.sync.present(SONGS).size)
+        assertEquals(phone.repo.sync.digest(), mac.repo.sync.digest())
+        settle()
+        assertEquals(0, phone.repo.status.value.syncing)
+        assertTrue(phone.repo.status.value.unmatched.isEmpty())
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 25_000_000_000L)
     }
 
     @Test fun playlistPositionsKeepSharedOnesWhereTheOrderAgrees() {

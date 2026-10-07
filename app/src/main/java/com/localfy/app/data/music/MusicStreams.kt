@@ -107,7 +107,12 @@ class MusicStreams(private val context: Context, storageName: String = "music_st
     @Synchronized fun track(song: Song): OnlineTrack? = song.sourceUri?.takeIf { song.isStream }?.substringAfterLast('/')?.let(tracks::get)
     @Synchronized fun lookup(id: Long): Song? = tracksBySongId[id]?.let(::cachedSong)
     @Synchronized fun contains(track: OnlineTrack) = track.id in savedIds
-    @Synchronized fun save(items: List<OnlineTrack>) { items.forEach { register(it); if (savedIds.add(it.id)) { prefs.edit().putLong("added:${it.id}", System.currentTimeMillis() / 1000).apply(); songs.remove(it.id) } }; persistSaved() }
+    /** One prefs edit for the whole batch: library sync can save thousands of songs at once. */
+    @Synchronized fun save(items: List<OnlineTrack>) {
+        val edit = prefs.edit(); val now = System.currentTimeMillis() / 1000
+        items.forEach { register(it); if (savedIds.add(it.id)) { edit.putLong("added:${it.id}", now); songs.remove(it.id) } }
+        edit.apply(); persistSaved()
+    }
     @Synchronized fun remove(items: List<OnlineTrack>) { items.forEach { savedIds.remove(it.id) }; persistSaved() }
     private fun persistSaved() { prefs.edit().putStringSet("saved", savedIds.toSet()).apply(); publish() }
     private fun publish() { _saved.value = savedIds.mapNotNull(tracks::get).map(::cachedSong) }
