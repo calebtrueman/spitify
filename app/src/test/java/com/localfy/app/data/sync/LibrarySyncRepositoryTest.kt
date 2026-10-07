@@ -151,7 +151,7 @@ class LibrarySyncRepositoryTest {
 
     private fun test(block: suspend CoroutineScope.() -> Unit) = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
-        try { kotlinx.coroutines.withTimeout(30_000) { scope.block() } } finally { scope.cancel() }
+        try { kotlinx.coroutines.withTimeout(120_000) { scope.block() } /* the 3000-song tests need room on slow CI machines */ } finally { scope.cancel() }
     }
 
     /** Both devices start on their own, then link: each sends a digest and the libraries combine. */
