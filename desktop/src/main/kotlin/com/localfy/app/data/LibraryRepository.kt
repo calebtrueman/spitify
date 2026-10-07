@@ -436,6 +436,20 @@ class LibraryRepository(
         }
     }
 
+    /** Gives a playlist this name and exactly these songs, in order (a re-imported Spotify playlist). */
+    suspend fun replacePlaylist(playlistId: Long, name: String, songIds: List<Long>) = dbLock.withLock {
+        _playlistDb.update { db ->
+            var next = db.nextEntryId
+            val fresh = songIds.mapIndexed { i, s -> PlaylistEntryEntity(next++, playlistId, s, i) }
+            val now = System.currentTimeMillis()
+            db.copy(
+                playlists = db.playlists.map { if (it.id == playlistId) it.copy(name = name.trim().ifEmpty { it.name }, updatedAt = now) else it },
+                entries = db.entries.filterNot { it.playlistId == playlistId } + fresh, nextEntryId = next,
+            )
+        }
+        savePlaylists()
+    }
+
     fun renamePlaylist(playlistId: Long, name: String) = scope.launch {
         dbLock.withLock {
             val now = System.currentTimeMillis()

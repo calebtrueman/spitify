@@ -50,7 +50,7 @@ fun SpotifyImportScreen() {
                 TextButton(onClick = { clipboard.getText()?.text?.let { input = it } }) { Text("Paste playlist link") }
                 Button(onClick = { open() }, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Preview playlist") }
                 TextButton(onClick = { app.navigate("spotify-code") }) { Text("Scan a Spotify code") }
-                Text("Only public playlists are available. Some songs may be missing. Nothing is saved until you choose Save to Your Library on the preview.", color = LocalfyColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                Text("Only public playlists are available. Some songs may be missing. Choose Add to Your Library on the preview to make it one of your playlists: Spitify finds each song and keeps Spotify’s order.", color = LocalfyColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }

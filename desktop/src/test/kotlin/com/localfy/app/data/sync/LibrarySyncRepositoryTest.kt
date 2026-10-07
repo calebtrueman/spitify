@@ -71,6 +71,11 @@ class LibrarySyncRepositoryTest {
     /** Catalogue searches made by the resolver (songs without a catalogue id). */
     private val searches = java.util.concurrent.atomic.AtomicInteger()
     private fun track(title: String) = catalogue.first { it.title == title }
+    /** The catalogue's albums, for synced streams' full details; lookups counted per computer and album. */
+    private val releases = java.util.concurrent.ConcurrentHashMap<String, List<OnlineTrack>>()
+    private val albumLookups = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    /** Computers whose album lookups fail (offline). */
+    private val offline = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var feed = ParsedFeed("Show", "Host", "About", null, listOf(
         ParsedEpisode("a", "Episode A", "", "https://cdn.example/a.mp3", "audio/mpeg", 2_000_000, 600_000, null),
         ParsedEpisode("b", "Episode B", "", "https://cdn.example/b.mp3", "audio/mpeg", 1_000_000, 600_000, null),
@@ -103,6 +108,8 @@ class LibrarySyncRepositoryTest {
         val settings = FakeSettings()
         val sync = LibrarySyncRepository(scope, social, devices, library, taste, profiles, podcasts, streams, follows, settings,
             resolveTrack = { t -> searches.incrementAndGet(); (catalogue + findable).firstOrNull { it.title == t.title }?.let(streams::register) ?: error("No matching copy of “${t.title}” was found.") },
+            albumLookup = { id -> albumLookups.computeIfAbsent("$name:$id") { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet(); releases[id]?.takeIf { name !in offline } ?: error("This item is no longer available.") },
+            catalogueSearch = { emptyList() },
             dir = folder, reportDelay = 150, sendDelay = 200)
 
         fun save(vararg titles: String) = streams.save(titles.map(::track))
@@ -319,6 +326,33 @@ class LibrarySyncRepositoryTest {
 
         // The 1.0.26 list of saved streams is never reported again.
         assertEquals(0, mac.ownSavedTracks()); assertEquals(0, pc.ownSavedTracks())
+    }
+
+    @Test fun syncedStreamsGetTheirAlbumCoverAndCredits() = runBlocking {
+        // The Mac has two songs from one album that it only knows by catalogue id (as they arrived from a phone).
+        fun sparse(id: String, title: String) = OnlineTrack(id, title, "Band, Guest", "", "4000", 200_000, 0, 1, null, true)
+        fun full(id: String, title: String, n: Int) = OnlineTrack(id, title, "Band", "Night Album", "4000", 200_000, n, 1, "https://img.example/night.jpg", true,
+            albumArtist = "Band", artistNames = listOf("Band", "Guest"))
+        offline += "mac"
+        val mac = computer("mac"); val pc = computer("pc")
+        mac.streams.save(listOf(sparse("4242", "Night Drive"), sparse("4243", "Night Ride")))
+        releases["4000"] = listOf(full("4241", "Night Intro", 1), full("4242", "Night Drive", 2), full("4243", "Night Ride", 3))
+        link(mac, pc)
+
+        // On the PC they arrive as streams named by catalogue id, then get the album's details.
+        eventually(30_000) { pc.savedTitles() == setOf("Night Drive", "Night Ride") }
+        eventually(20_000) { pc.library.library.value.songs.filter { it.title.startsWith("Night") }.let { s -> s.size == 2 && s.all { it.album == "Night Album" && it.artUrl == "https://img.example/night.jpg" } } }
+        val drive = pc.streams.track("4242")!!
+        assertEquals(listOf("Band", "Guest"), drive.artistNames)
+        assertEquals("Band", drive.albumArtist)
+        assertEquals(2, drive.track)
+        val songs = pc.library.library.value.songs.filter { it.title.startsWith("Night") }
+        assertEquals("one album page for both", 1, songs.map { it.albumId }.distinct().size)
+        assertEquals("one lookup for the album", 1, albumLookups["pc:4000"]?.get())
+        // Nothing is sent back as a different song.
+        delay(1_500)
+        assertEquals(setOf("Night Drive", "Night Ride"), mac.savedTitles())
+        assertEquals(setOf("Night Drive", "Night Ride"), pc.savedTitles())
     }
 
     @Test fun savedTracksFromAnOlderDeviceStillApply() = runBlocking {

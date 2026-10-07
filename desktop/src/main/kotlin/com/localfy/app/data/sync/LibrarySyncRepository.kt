@@ -7,6 +7,7 @@ import com.localfy.app.data.Song
 import com.localfy.app.data.db.PlayEventEntity
 import com.localfy.app.data.music.ArtistFollows
 import com.localfy.app.data.music.HttpGet
+import com.localfy.app.data.music.Monochrome
 import com.localfy.app.data.music.MusicStreams
 import com.localfy.app.data.music.OnlineArtist
 import com.localfy.app.data.music.OnlineTrack
@@ -128,6 +129,9 @@ class LibrarySyncRepository(
     private val online: (Song) -> OnlineTrack? = streams::track,
     /** Whether this computer is playing: progress is reported at most once a minute while it is. */
     private val playing: Flow<Boolean> = flowOf(false),
+    /** The catalogue's album lookup and search, for synced streams' full details (fakes in tests). */
+    albumLookup: suspend (String) -> List<OnlineTrack> = Monochrome::album,
+    catalogueSearch: suspend (String) -> List<OnlineTrack> = Monochrome::search,
     dir: File = AppPaths.dataDir,
     private val reportDelay: Long = REPORT_DELAY,
     private val sendDelay: Long = SEND_DELAY,
@@ -160,6 +164,8 @@ class LibrarySyncRepository(
     private val failed = ConcurrentHashMap<String, SharedTrack>()
     private val subscribing = ConcurrentHashMap.newKeySet<String>()
     private val matchSlots = Semaphore(4)
+    /** Looks up the album, cover and credits of streams that arrived with only a catalogue id. */
+    val details = StreamDetails(scope, register = { old, full -> keepKey(old, full); streams.register(full) }, album = albumLookup, search = catalogueSearch)
     private val outgoing = LinkedHashSet<String>()
     private var sendJob: Job? = null
     private val persistQueued = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -202,6 +208,8 @@ class LibrarySyncRepository(
         // Song collections wait for the first scan. An empty or unchanged library emits nothing when that
         // scan ends, so report them once it has.
         scope.launch(Dispatchers.Default) { library.scanned.first { it }; report(SONG_COLLECTIONS.toList()) }
+        // Synced streams saved before their details were looked up (or whose lookup failed last time).
+        scope.launch(Dispatchers.Default) { library.scanned.first { it }; loaded.join(); enrichExisting() }
         scope.launch(Dispatchers.Default) {
             podcasts.resume.debounce(reportDelay).conflate().collect {
                 val wait = lastProgressReport + PROGRESS_EVERY - SocialRules.now
@@ -752,6 +760,7 @@ class LibrarySyncRepository(
             ?: localIndex()[key]?.minWithOrNull(compareBy({ it.isStream }, { abs(it.durationMs - track.durationMs) }))
             ?: track.sourceID?.takeIf { register }?.let { streams.register(OnlineTrack(it, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true)) }
         if (song != null) {
+            if (song.isStream) details.enrich(streams.track(song))
             if (LibrarySync.trackKey(song.title, song.artist) != key) aliases[song.id] = key
             return song
         }
@@ -774,10 +783,28 @@ class LibrarySyncRepository(
         publishStatus()
         scope.launch(Dispatchers.Default) {
             val song = try { matchSlots.withPermit { resolveTrack(track) } } catch (e: Exception) { if (e is CancellationException) throw e; null }
-            if (song == null) failed[id] = track else resolvedIds[key] = song.id
+            if (song == null) failed[id] = track else { resolvedIds[key] = song.id; if (song.isStream) details.enrich(streams.track(song)) }
             resolving.remove(id)
             if (song != null) retrySoon(if (collection.startsWith("playlist:")) PLAYLISTS else collection) else publishStatus()
         }
+    }
+
+    /** Once on start: saved streams and playlist streams that are missing a cover or album. */
+    private fun enrichExisting() {
+        val playlistStreams = library.playlistDb.value.entries.asSequence().map { it.songId }.filter { it < 0 }.distinct().mapNotNull(streams::lookup)
+        (streams.saved.value.asSequence() + playlistStreams).mapNotNull(streams::track).distinctBy { it.id }
+            .filter(StreamDetails::needs).forEach(details::enrich)
+    }
+
+    /**
+     * The catalogue may title or credit a song a little differently from the device that sent it. The
+     * stream keeps reporting under the key it arrived with, so its new details don't read as a
+     * different song on the other devices.
+     */
+    private suspend fun keepKey(old: OnlineTrack, full: OnlineTrack) {
+        val key = LibrarySync.trackKey(old.title, old.artist)
+        if (key == LibrarySync.trackKey(full.title, full.artist)) return
+        withState { if (aliases.putIfAbsent(MusicStreams.streamId(old.id), key) == null) persistSoon() }
     }
 
     private val retryQueued = ConcurrentHashMap.newKeySet<String>()
