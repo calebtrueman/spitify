@@ -167,7 +167,7 @@ private struct LibrarySyncSection: View {
                 Button("Retry") { app.syncHost.retryUnmatched() }
             }
         } header: { Text("Library") } footer: {
-            Text("Likes, playlists, saved music, podcasts, history and settings stay the same on your linked devices. Each device plays its own files, downloads or the stream.")
+            Text("Your songs, likes, playlists, podcasts, history and settings stay the same on your linked devices. Each device plays its own files, downloads or the stream.")
         }
     }
 }
