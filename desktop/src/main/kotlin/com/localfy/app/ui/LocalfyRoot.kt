@@ -347,7 +347,7 @@ private fun RouteContent(route: String, onCreatePlaylist: () -> Unit) {
 }
 
 /**
- * Space play/pause · ←/→ seek 5 s · Cmd/Ctrl+←/→ previous/next · Cmd/Ctrl+F search · Cmd/Ctrl+L like ·
+ * Space play/pause · ←/→ seek 5 s · Cmd/Ctrl+←/→ previous/next · Cmd/Ctrl+↑/↓ volume · Cmd/Ctrl+F search · Cmd/Ctrl+L like ·
  * Esc back. Single keys are ignored while a text field has focus.
  */
 private fun handleShortcut(event: KeyEvent, app: LocalfyApp, actions: AppActions, focus: FocusManager, back: () -> Unit): Boolean {
@@ -376,6 +376,8 @@ private fun handleShortcut(event: KeyEvent, app: LocalfyApp, actions: AppActions
             true
         }
         typing -> false
+        command && event.key == Key.DirectionUp -> { player.setVolume((player.state.value.volume + 0.1f).coerceAtMost(1f)); true }
+        command && event.key == Key.DirectionDown -> { player.setVolume((player.state.value.volume - 0.1f).coerceAtLeast(0f)); true }
         command && event.key == Key.DirectionLeft -> { player.previous(); true }
         command && event.key == Key.DirectionRight -> { player.next(); true }
         event.key == Key.Spacebar -> { player.togglePlay(); true }

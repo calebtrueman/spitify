@@ -39,6 +39,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
@@ -209,6 +213,7 @@ private fun MiniPlayerContent(song: Song, state: PlayerUiState, onExpand: () -> 
                 }
             }
             IconButton(onClick = { app.player.next() }) { Icon(Icons.Rounded.SkipNext, "Next") }
+            VolumeControl(Modifier.width(150.dp))
             DevicesButton()
             Spacer(Modifier.width(4.dp))
         }
@@ -650,6 +655,7 @@ fun SecondaryControls(
         // Spotify's Connect button: your linked devices (the phone shows its audio route here).
         DevicesButton()
     }
+        VolumeControl(Modifier.fillMaxWidth().padding(top = 4.dp))
         Spacer(Modifier.height(8.dp))
     }
 
@@ -750,4 +756,37 @@ fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Bool
 fun Modifier.scrim(alpha: Float): Modifier = drawWithContent {
     drawContent()
     drawRect(Color.Black.copy(alpha = alpha))
+}
+
+/**
+ * The app's output volume: speaker (click to mute, again to restore) and a slider. The mouse wheel
+ * over it nudges the volume; Cmd/Ctrl+Up/Down do the same from anywhere.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun VolumeControl(modifier: Modifier = Modifier) {
+    val app = LocalApp.current
+    val volume = rememberPlayerState().volume
+    var beforeMute by remember { mutableStateOf(1f) }
+    Row(
+        modifier.onPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Scroll) { e ->
+            val dy = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+            if (dy != 0f) app.player.setVolume((volume - dy * 0.05f).coerceIn(0f, 1f))
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = {
+            if (volume > 0f) { beforeMute = volume; app.player.setVolume(0f) } else app.player.setVolume(beforeMute.takeIf { it > 0.05f } ?: 1f)
+        }) {
+            Icon(
+                when { volume <= 0f -> Icons.AutoMirrored.Rounded.VolumeOff; volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown; else -> Icons.AutoMirrored.Rounded.VolumeUp },
+                if (volume <= 0f) "Unmute" else "Mute", tint = Color.White.copy(alpha = 0.85f),
+            )
+        }
+        Slider(
+            value = volume, onValueChange = { app.player.setVolume(it) }, valueRange = 0f..1f,
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Volume" },
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.25f)),
+        )
+    }
 }

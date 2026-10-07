@@ -245,7 +245,7 @@ fun SettingsScreen() {
             }
         }
         item {
-            SettingRow("Keyboard shortcuts", "Space play/pause · ←/→ seek 5 s · ${shortcutKey()}+←/→ previous/next · ${shortcutKey()}+F search · ${shortcutKey()}+L like · Esc back") {}
+            SettingRow("Keyboard shortcuts", "Space play/pause · ←/→ seek 5 s · ${shortcutKey()}+←/→ previous/next · ${shortcutKey()}+↑/↓ volume · ${shortcutKey()}+F search · ${shortcutKey()}+L like · Esc back") {}
         }
         item { SettingRow("Tip", "Drop audio files onto the window to play them, or folders to add them to your library.") {} }
         item { SectionHeader("Help") }
