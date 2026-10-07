@@ -63,7 +63,7 @@ final class SpotifyImport {
         guard jobs[key].map({ $0.finished }) ?? true else { return }
         jobs[key] = Job(total: playlist.tracks.count)
         PlaylistMatches.shared.retry(playlist.tracks)
-        Task { _ = await run(playlist, library: app.library) { try await SharedSongMatch.resolve($0, app: app) } }
+        Task { _ = await run(playlist, library: app.library) { try await Self.resolveAndSave($0, app: app) } }
     }
 
     /// Matches every song (a local copy, else a catalogue stream; at most 4 at a time), then creates or
@@ -108,6 +108,13 @@ final class SpotifyImport {
     }
 
     /// Each track's song in order (nil when not found), resolving at most `maxRunning` at a time.
+    /// The song for a Spotify track; a stream is also saved to the library, as "Add to playlist" does on every platform.
+    static func resolveAndSave(_ track: SharedTrack, app: AppModel) async throws -> Song {
+        let song = try await SharedSongMatch.resolve(track, app: app)
+        if let stream = app.musicStreams.track(song), !app.musicStreams.savedIDs.contains(stream.id) { app.musicStreams.save([stream]) }
+        return song
+    }
+
     static func match(_ tracks: [SharedTrack], resolve: @escaping Resolve, progress: @escaping (Int) -> Void) async -> [Song?] {
         var results = [Song?](repeating: nil, count: tracks.count)
         var next = 0, done = 0
@@ -143,7 +150,7 @@ final class SpotifyImport {
         let social = app.social
         let me = social.publicKey
         guard !me.isEmpty else { return }
-        let resolver: Resolve = resolve ?? { try await SharedSongMatch.resolve($0, app: app) }
+        let resolver: Resolve = resolve ?? { try await Self.resolveAndSave($0, app: app) }
         var waiting = false
         for playlist in social.state.playlists.values.filter({ Self.isOldImport($0, me: me) }).sorted(by: { $0.updatedAt < $1.updatedAt }) {
             PlaylistMatches.shared.retry(playlist.tracks)

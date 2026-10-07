@@ -143,7 +143,10 @@ class LocalfyApp {
     }
     /** "Add from Spotify": rebuilds a Spotify playlist as a normal library playlist. */
     val spotifyImport: SpotifyLibraryImport by lazy {
-        SpotifyLibraryImport(appScope, library, resolve = { playlistMatches.resolve(it) }, forget = playlistMatches::forget)
+        SpotifyLibraryImport(appScope, library, forget = playlistMatches::forget, resolve = { track ->
+            // A stream is also saved to the library, as "Add to playlist" does on every platform.
+            playlistMatches.resolve(track).also { song -> musicStreams.track(song)?.takeIf { !musicStreams.contains(it) }?.let { musicStreams.save(listOf(it)) } }
+        })
     }
     val flacConversion: FlacConversion by lazy {
         FlacConversion(
