@@ -100,6 +100,15 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
         return
     }
     val isSaved = app.social.state.playlists.containsKey(list.key)
+    // A Spotify playlist is rebuilt as an ordinary library playlist, never saved as a shared one.
+    val fromSpotify = !isSaved && list.sourceURL != null && SpotifyImporter.spotifyURL(list.sourceURL)
+    val imports by app.spotifyImports.status.collectAsStateWithLifecycle()
+    val importing = list.sourceURL?.let { imports[it] }
+    val importedId by produceState<Long?>(null, list.sourceURL, importing?.result) {
+        value = importing?.result?.playlistId ?: list.sourceURL?.takeIf { fromSpotify }?.let { url ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.spotifyImports.playlistFor(url)?.takeIf { app.database.playlists().playlist(it) != null } }
+        }
+    }
     CollectionPage(
         title = list.name, kindLabel = if (list.kind == "mix") "Shared mix" else "Playlist",
         subtitle = list.description,
@@ -109,7 +118,13 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
         onPlay = { if (player.source == list.name && player.hasMedia) actions.player.togglePlay() else play(0) },
         onShuffle = { play(0, shuffle = true) }, shuffleActive = player.shuffle,
         headerActions = {
-            IconButton(onClick = { if (!isSaved) runCatching { app.social.save(list); PlaylistMatches.prepare(list, app); message = "Saved in Your Library." }.onFailure { message = it.message } }) {
+            if (fromSpotify) {
+                val done = importedId != null && importing?.running != true
+                IconButton(enabled = importing?.running != true, onClick = { app.spotifyImports.start(list) }) {
+                    if (importing?.running == true) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    else Icon(if (done) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, if (done) "In Your Library. Update from Spotify" else "Save to Your Library", tint = if (done) MaterialTheme.colorScheme.primary else LocalfyColors.TextSecondary)
+                }
+            } else IconButton(onClick = { if (!isSaved) runCatching { app.social.save(list); PlaylistMatches.prepare(list, app); message = "Saved in Your Library." }.onFailure { message = it.message } }) {
                 Icon(if (isSaved) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, if (isSaved) "Saved in Your Library" else "Save to Your Library", tint = if (isSaved) MaterialTheme.colorScheme.primary else LocalfyColors.TextSecondary)
             }
             if (list.owner != app.social.publicKey || isSaved) Box {
@@ -124,6 +139,13 @@ fun PublicPlaylistScreen(input: String, saved: Boolean) {
         },
     ) {
         if (list.partial) item { Text("Only part of this playlist was available. Saved songs keep their original titles and order.", Modifier.padding(16.dp), color = LocalfyColors.TextSecondary) }
+        if (fromSpotify) importing?.let { status -> item {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(status.message, color = LocalfyColors.TextSecondary)
+                if (status.running && status.total > 0) LinearProgressIndicator(progress = { status.done.toFloat() / status.total }, Modifier.fillMaxWidth())
+                status.result?.let { result -> TextButton(onClick = { actions.navigate(Routes.playlist(result.playlistId)) }) { Text("Open playlist") } }
+            }
+        } }
         message?.let { item { Text(it, Modifier.padding(16.dp), color = LocalfyColors.TextSecondary) } }
         if (showSharing && list.owner == app.social.publicKey && isSaved) item { Box(Modifier.padding(16.dp)) { PlaylistSharingControls(list) } }
         if (showEditor && isSaved && (list.owner == app.social.publicKey || app.social.publicKey in list.editors)) item { Box(Modifier.padding(16.dp)) { SharedPlaylistEditor(list, initiallyExpanded = true) } }

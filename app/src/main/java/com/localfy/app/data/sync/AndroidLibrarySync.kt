@@ -108,6 +108,11 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         repo.start()
         observe()
         watchNetwork()
+        // Once on start: synced streams that arrived without a cover or album get their full details.
+        app.appScope.launch(Dispatchers.Default) {
+            delay(5_000)
+            moreDetails(app.musicStreams.saved.value.mapNotNull { app.musicStreams.track(it) })
+        }
     }
 
     // ---- Observing: every flow only marks its topic; the engine debounces and snapshots off the main thread ----
@@ -229,9 +234,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     private suspend fun match(key: String, track: SharedTrack, cheap: Boolean): Song? {
         val candidates = index()[key].orEmpty()
         candidates.filter { !it.isStream }.minByOrNull { abs(it.durationMs - track.durationMs) }?.let { return it }
-        track.sourceID?.takeIf(Monochrome::validId)?.let { id ->
-            return app.musicStreams.register(OnlineTrack(id, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true))
-        }
+        track.sourceID?.takeIf(Monochrome::validId)?.let { id -> return stream(id, track) }
         candidates.firstOrNull()?.let { return it }
         if (cheap) return null
         return matchLimit.withPermit {
@@ -427,7 +430,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
 
         override suspend fun byId(key: String, track: SharedTrack): OnlineTrack? {
             val id = track.sourceID?.takeIf(Monochrome::validId) ?: return null
-            val song = app.musicStreams.register(OnlineTrack(id, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true))
+            val song = stream(id, track)
             keep(song, key)
             return app.musicStreams.track(song)
         }
@@ -439,12 +442,59 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             catch (e: Exception) { if (e is CancellationException) throw e; if (!online()) synchronized(offlineFailures) { offlineFailures += track }; return null }
             keep(song, key)
             if (!song.isStream) return LibrarySongs.Found.Local
-            return app.musicStreams.track(song)?.let { LibrarySongs.Found.Stream(it) }
+            return app.musicStreams.track(song)?.let { moreDetails(listOf(it)); LibrarySongs.Found.Stream(it) }
         }
 
         override suspend fun save(streams: List<OnlineTrack>) = withContext(Dispatchers.IO) { app.musicStreams.save(streams) }
         override suspend fun unsave(streams: List<OnlineTrack>) = withContext(Dispatchers.IO) { app.musicStreams.remove(streams) }
     }, clock = System::currentTimeMillis)
+
+    // ---- Full details for synced streams (docs/library-sync.md) ----
+
+    private val details = StreamDetails(object : StreamDetails.Catalogue {
+        override suspend fun album(releaseId: String) = Monochrome.album(releaseId)
+        override suspend fun search(query: String) = Monochrome.search(query)
+    }, register = ::registerDetails, clock = System::currentTimeMillis)
+
+    /**
+     * The stream for another device's song with a catalogue id. A stream already known with its full
+     * details is used as it is (the sparse copy would add nothing); otherwise it's registered and its
+     * details are looked up in the background.
+     */
+    private fun stream(id: String, track: SharedTrack): Song {
+        app.musicStreams.track(id)?.takeIf { !details.sparse(it) }?.let { _ -> app.musicStreams.lookup(com.localfy.app.data.music.MusicStreams.streamId(id))?.let { return it } }
+        val song = app.musicStreams.register(OnlineTrack(id, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true))
+        app.musicStreams.track(id)?.let { moreDetails(listOf(it)) }
+        return song
+    }
+
+    private val detailsQueue = LinkedHashMap<String, OnlineTrack>()
+    private var detailsJob: Job? = null
+
+    /** Queues [tracks] for a details lookup; a burst of songs (a first link brings thousands) is gathered first. */
+    private fun moreDetails(tracks: List<OnlineTrack>) {
+        val sparse = tracks.filter(details::sparse)
+        if (sparse.isEmpty()) return
+        synchronized(detailsQueue) {
+            sparse.forEach { detailsQueue[it.id] = it }
+            if (detailsJob?.isActive == true) return
+            detailsJob = app.appScope.launch(Dispatchers.Default) {
+                while (true) {
+                    delay(2_000)
+                    val next = synchronized(detailsQueue) { detailsQueue.values.toList().also { detailsQueue.clear() } }
+                    if (next.isEmpty()) break
+                    try { details.fill(next) } catch (e: Exception) { if (e is CancellationException) throw e }
+                }
+            }
+        }
+    }
+
+    /** Full tracks replace the sparse ones; a song whose title or artist changed keeps the key the other devices know it by. */
+    private suspend fun registerDetails(full: List<OnlineTrack>) = withContext(Dispatchers.Default) {
+        val before = full.mapNotNull { t -> app.musicStreams.lookup(com.localfy.app.data.music.MusicStreams.streamId(t.id))?.let { song -> song.id to songKey(song, track(song)) } }.toMap()
+        val songs = withContext(Dispatchers.IO) { app.musicStreams.update(full) }
+        songs.forEach { song -> before[song.id]?.let { key -> if (LibrarySync.trackKey(track(song)) != key) alias(song.id, key) } }
+    }
 
     /** A song found for another device's [key] keeps that key here (it may be titled a little differently), so it isn't reported as a second song. */
     private fun keep(song: Song, key: String) { if (LibrarySync.trackKey(track(song)) != key) alias(song.id, key) }

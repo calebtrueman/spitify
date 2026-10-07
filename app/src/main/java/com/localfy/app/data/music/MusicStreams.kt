@@ -63,7 +63,13 @@ class MusicStreams(private val context: Context, storageName: String = "music_st
     }
     @Synchronized fun register(incoming: OnlineTrack): Song {
         val previous = tracks[incoming.id]
+        // The newer details win, but a sparse registration (a bare id from another device) never erases known ones.
+        val numbered = incoming.track > 0 || previous?.track == 0
         val track = if (previous == null) incoming else incoming.copy(
+            track = if (numbered) incoming.track else previous.track,
+            disc = if (numbered) incoming.disc else previous.disc,
+            durationMs = incoming.durationMs.takeIf { it > 0 } ?: previous.durationMs,
+            explicit = incoming.explicit ?: previous.explicit,
             album = incoming.album.ifBlank { previous.album },
             releaseId = incoming.releaseId.ifBlank { previous.releaseId },
             albumArtist = incoming.albumArtist ?: previous.albumArtist,
@@ -77,6 +83,12 @@ class MusicStreams(private val context: Context, storageName: String = "music_st
             persistTracks()
         }
         return cachedSong(track)
+    }
+    /** Registers full details for many tracks at once; saved ones are republished once, so the library picks them up. */
+    @Synchronized fun update(items: List<OnlineTrack>): List<Song> {
+        val result = items.map(::register)
+        if (items.any { it.id in savedIds }) publish()
+        return result
     }
     private fun persistTracks() {
         if (writePending) return
