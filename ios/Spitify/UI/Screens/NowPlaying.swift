@@ -589,7 +589,7 @@ struct UpNextCard: View {
             let next = app.player.upNext.prefix(4)
             if next.isEmpty { Text("End of the queue.").text(.bodyS).foregroundStyle(.white.opacity(0.7)) }
             ForEach(Array(next), id: \.0) { i, s in
-                Button { app.player.skip(to: i) } label: {
+                Button { app.player.skip(to: i, id: s.id) } label: {
                     HStack(spacing: 12) {
                         ArtworkView(s, cornerRadius: 5).frame(width: 44, height: 44)
                         VStack(alignment: .leading) { Text(s.title).text(.body).lineLimit(1); Text(s.artist).text(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
@@ -795,7 +795,7 @@ struct QueueSheet: View {
     @ViewBuilder private func queueSection(_ entries: [(Int, Song)], title: String) -> some View {
         if !entries.isEmpty {
             Section(title) {
-                ForEach(entries, id: \.0) { i, song in row(song, playing: false).onTapGesture { app.player.skip(to: i) } }
+                ForEach(entries, id: \.0) { i, song in row(song, playing: false).onTapGesture { app.player.skip(to: i, id: song.id) } }
                     .onDelete { offsets in offsets.map { entries[$0].0 }.sorted(by: >).forEach { app.player.remove(at: $0) } }
                     .onMove { from, to in
                         if let f = from.first {

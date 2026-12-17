@@ -105,8 +105,9 @@ We do not rely on alternate app-name aliases: Apple's current
 requires an Intents extension, which this app does not ship.
 
 “Keep music playing” is on by default. The queue keeps manual picks first, then the
-selected album or playlist, then a separate Autoplay section from your library. It refreshes
-suggestions as you listen and skips tracks that fail. Repeat, sleep timers, listening rooms, and
+selected album or playlist, then a separate Autoplay section from your library. Tapping a
+later song in the queue keeps your picks next. It refreshes suggestions as you listen,
+drops songs whose files were deleted, and skips tracks that fail. Repeat, sleep timers, listening rooms, and
 explicitly clearing the queue take priority. Podcasts and books do not lead into music.
 
 “Normalize volume” is on by default. Local files are measured from decoded samples;

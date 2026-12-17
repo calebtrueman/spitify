@@ -124,13 +124,15 @@ final class Player {
         queueVersion = UUID()
         autoplayCleared = false; failedSongIDs = []
         automaticQueueIndices = []
-        let wanted = songs.indices.contains(start) ? songs[start] : usable[0]
-        let startIdx = usable.firstIndex(of: wanted) ?? 0
+        // Count positions rather than search by value: a list can hold the same song twice, and the
+        // copy that was tapped is the one that plays.
+        let startIdx = songs.indices.contains(start) && songs[start].playable ? songs[..<start].filter(\.playable).count : 0
         let doShuffle = wantShuffle ?? shuffle
         endListen(auto: false)
         if doShuffle {
-            let first = (wantShuffle == true && start == 0) ? usable.randomElement()! : usable[startIdx]
-            queue = [first] + usable.filter { $0 != first }.shuffled()
+            let firstIdx = (wantShuffle == true && start == 0) ? usable.indices.randomElement()! : startIdx
+            var rest = usable; let first = rest.remove(at: firstIdx)
+            queue = [first] + rest.shuffled()
             unshuffled = usable
             index = 0
         } else {
@@ -206,9 +208,31 @@ final class Player {
         startCurrent(at: 0, play: true)
     }
 
-    func skip(to i: Int) {
+    /// Jumps to a queue entry. `id` guards against a stale position (a list built before the queue changed).
+    /// Songs you added that sit between the current song and a later song from the playback list stay
+    /// next, as on Spotify; jumping to one of your own picks skips the picks before it.
+    func skip(to i: Int, id: String? = nil) {
+        var i = i
+        if let id, !(queue.indices.contains(i) && queue[i].id == id) {
+            guard let found = queue.indices.first(where: { $0 > index && queue[$0].id == id }) ?? queue.indices.first(where: { queue[$0].id == id }) else { return }
+            i = found
+        }
         guard queue.indices.contains(i) else { return }
         endListen(auto: false)
+        if i > index + 1, !manualQueueIndices.contains(i) {
+            let kept = ((index + 1)..<i).filter { manualQueueIndices.contains($0) }
+            if !kept.isEmpty {
+                let songs = kept.map { queue[$0] }
+                for k in kept.reversed() { queue.remove(at: k) }
+                let shift = { (j: Int) -> Int in j - kept.filter { $0 < j }.count }
+                automaticQueueIndices = Set(automaticQueueIndices.map(shift))
+                manualQueueIndices = Set(manualQueueIndices.subtracting(kept).map(shift))
+                i -= kept.count
+                queue.insert(contentsOf: songs, at: i + 1)
+                automaticQueueIndices = Set(automaticQueueIndices.map { $0 > i ? $0 + songs.count : $0 })
+                manualQueueIndices = Set(manualQueueIndices.map { $0 > i ? $0 + songs.count : $0 }).union((i + 1)...(i + songs.count))
+            }
+        }
         index = i
         startCurrent(at: 0, play: true)
     }
@@ -252,18 +276,27 @@ final class Player {
         let insertion = automaticQueueIndices.filter { $0 > index }.min() ?? queue.count
         let usable = songs.filter(\.playable)
         automaticQueueIndices = Set(automaticQueueIndices.map { $0 >= insertion ? $0 + usable.count : $0 })
+        manualQueueIndices = Set(manualQueueIndices.map { $0 >= insertion ? $0 + usable.count : $0 })
         queue.insert(contentsOf: usable, at: insertion)
         saveQueue()
     }
 
+    /// Drops upcoming songs whose file left the library (deleted in Files, or the Music app item removed).
+    /// The playing song stays; it fails over to the next one if its file is really gone.
+    func removeMissing(isAvailable: (Song) -> Bool) {
+        let gone = queue.indices.filter { $0 > index && queue[$0].kind != .remote && !isAvailable(queue[$0]) }
+        guard !gone.isEmpty else { return }
+        for i in gone.reversed() { remove(at: i) }
+    }
+
     func remove(at i: Int) {
         guard queue.indices.contains(i), i != index else { return }
-        let wasManual = manualQueueIndices.contains(i)
+        let wasManual = manualQueueIndices.contains(i), wasAutomatic = automaticQueueIndices.contains(i)
         let song = queue.remove(at: i)
         automaticQueueIndices = Set(automaticQueueIndices.filter { $0 != i }.map { $0 > i ? $0 - 1 : $0 })
         manualQueueIndices = Set(manualQueueIndices.filter { $0 != i }.map { $0 > i ? $0 - 1 : $0 })
         if i < index { index -= 1 }
-        if !wasManual, let original = unshuffled?.firstIndex(of: song) { unshuffled?.remove(at: original) }
+        if !wasManual, !wasAutomatic, let original = unshuffled?.firstIndex(of: song) { unshuffled?.remove(at: original) }
         saveQueue()
     }
     func move(from: Int, to: Int) {
@@ -593,7 +626,8 @@ final class Player {
         let savedIndex = d.integer(forKey: "queueIndex")
         index = restored.firstIndex(where: { $0.0 >= savedIndex }) ?? songs.count - 1
         source = d.string(forKey: "queueSource")
-        position = max(0, d.double(forKey: "queuePosition"))
+        // The saved position belongs to the saved song; if that one is gone, start the next from the top.
+        position = restored[index].0 == savedIndex ? max(0, d.double(forKey: "queuePosition")) : 0
         duration = Double(current?.durationMs ?? 0) / 1000
         needsLoad = true
         isPlaying = false

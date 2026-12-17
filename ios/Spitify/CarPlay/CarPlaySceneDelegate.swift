@@ -219,7 +219,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             guard let self else { return [] }
             @MainActor func rows(_ songs: [(Int, Song)]) -> [CPListItem] {
                 songs.prefix(100).map { index, song in
-                    self.item(song.title, detail: song.artist) { [weak self] in self?.app.player.skip(to: index); self?.nowPlaying() }
+                    self.item(song.title, detail: song.artist) { [weak self] in self?.app.player.skip(to: index, id: song.id); self?.nowPlaying() }
                 }
             }
             return self.section(rows(self.app.player.manuallyQueued), title: "Added by you") +

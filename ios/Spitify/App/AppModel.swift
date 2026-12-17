@@ -88,7 +88,12 @@ final class AppModel {
         library.onWidgetDataChanged = { [weak self] in self?.scheduleWidgets() }
         player.library = library
         player.shows = shows
-        library.onScanCompleted = { [weak self] in Task { await self?.backgroundFixes() } }
+        library.onScanCompleted = { [weak self] in
+            guard let self else { return }
+            let library = self.library
+            self.player.removeMissing { song in library.library.songById[song.id] != nil || library.books.contains { $0.id == song.id } }
+            Task { await self.backgroundFixes() }
+        }
         library.onTasteInputChanged = { [weak self] in self?.scheduleMixes() }
         syncHost = AppLibrarySyncHost(app: self)
         syncHost.onResolved = { [weak self] in self?.librarySync.retry() }
