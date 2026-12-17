@@ -126,7 +126,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!crashScreen) lifecycleScope.launch { app.artistFollows.refresh() }
         if (!crashScreen) app.player.connect() // no-op if already connected
     }
 
@@ -137,7 +136,6 @@ class MainActivity : ComponentActivity() {
 
     /** "Open with Spitify" from a file manager or another app. */
     private fun handleViewIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra("open_releases", false) == true) { app.incomingSocialLink.value = "releases"; return }
         if (intent?.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
             playVoiceRequest(intent)
             return

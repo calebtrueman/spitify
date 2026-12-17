@@ -137,17 +137,17 @@ import kotlin.math.roundToInt
 @Composable
 fun rememberPlayerState(): PlayerUiState = LocalApp.current.player.state.collectAsStateWithLifecycle().value
 
-/** Looks up anything that can be in the queue: songs, local podcast files and episodes. */
+/** Looks up anything that can be in the queue: songs, local podcast and audiobook files, and episodes (same as LocalfyApp.resolve). */
 @Composable
 fun rememberSongLookup(): (Long) -> Song? {
     val app = LocalApp.current
-    val streams = (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.localfy.app.LocalfyApp).musicStreams
     val library by app.repo.library.collectAsStateWithLifecycle()
     val local by app.repo.localPodcasts.collectAsStateWithLifecycle()
+    val books by app.repo.localBooks.collectAsStateWithLifecycle()
     val episodes by app.podcasts.episodeSongs.collectAsStateWithLifecycle()
-    return remember(library, local, episodes) {
-        val localById = local.associateBy { it.id }
-        val fn: (Long) -> Song? = { id -> if (id < 0) streams.lookup(id) ?: episodes[id] else library.songById[id] ?: localById[id] }
+    return remember(library, local, books, episodes) {
+        val localById = (local + books).associateBy { it.id }
+        val fn: (Long) -> Song? = { id -> if (id < 0) episodes[id] else library.songById[id] ?: localById[id] }
         fn
     }
 }

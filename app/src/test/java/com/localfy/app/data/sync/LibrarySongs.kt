@@ -9,6 +9,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 /**
+ * Test fixture: the stream-saving `songs` rules other platforms follow, kept to exercise the sync
+ * engine's waiting/queued passes. The Android app itself has no catalogue (see AndroidLibrarySync.applySongs).
+ *
  * The `songs` collection's rules (docs/library-sync.md, "Library songs"), apart from the platform so
  * they can be tested. Every song in another device's library shows up here: a local copy counts as
  * already there, otherwise the stream is added to the saved streams. Removals only ever take away a

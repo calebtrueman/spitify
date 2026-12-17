@@ -83,7 +83,6 @@ fun SearchScreen() {
     val playlists by app.repo.playlists.collectAsStateWithLifecycle()
     val player = rememberPlayerState()
     var query by rememberSaveable { mutableStateOf("") }
-    var online by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val words = query.fold().split(' ').filter { it.isNotBlank() }
 
@@ -123,7 +122,7 @@ fun SearchScreen() {
             return@LazyVerticalGrid
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }, key = "results") { OnlineMusicPanel(query) }
+        item(span = { GridItemSpan(maxLineSpan) }, key = "results") { MixedSearchPanel(query) }
     }
 
 }

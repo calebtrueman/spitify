@@ -12,7 +12,6 @@ android {
 
     defaultConfig {
         applicationId = "com.localfy.app"
-        if (providers.gradleProperty("monochromeTestApp").isPresent) applicationId = "com.localfy.app.monochrometest"
         minSdk = 30
         targetSdk = 37
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }

@@ -99,7 +99,6 @@ fun ArtistScreen(name: String) {
         },
         songSubtitle = { s -> stats[s.id]?.playCount?.takeIf { it > 0 }?.let { "$it plays • ${s.album}" } ?: s.album },
         beforeSongs = {
-            item { TextButton(onClick = { app.navigate("artist-online/${android.net.Uri.encode(artist.name)}") }) { Text("View online artist") } }
             if (artist.albums.isNotEmpty()) item(key = "albums") {
                 Column {
                     SectionHeader("Saved albums")
@@ -211,7 +210,7 @@ fun SmartScreen(kindName: String) {
             }
         },
         emptyText = when (kind) {
-            SmartCollection.Kind.AllSongs -> "Download or import music to add it to your library."
+            SmartCollection.Kind.AllSongs -> "Copy music files onto this device to add them to your library."
             SmartCollection.Kind.MostPlayed, SmartCollection.Kind.RecentlyPlayed -> "Listen to a few songs and this fills itself in."
             else -> "Nothing matches yet."
         },

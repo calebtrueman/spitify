@@ -31,15 +31,10 @@ fun SharedPlaylistEditor(playlist: SharedPlaylist, initiallyExpanded: Boolean = 
     var name by remember(playlist.key) { mutableStateOf(playlist.name) }
     var description by remember(playlist.key) { mutableStateOf(playlist.description) }
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(emptyList<OnlineTrack>()) }
     var selected by remember { mutableStateOf(emptyMap<String, SharedTrack>()) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     fun send(edit: SharedEdit) { scope.launch { busy = true; try { app.social.edit(edit); selected = emptyMap(); message = if (playlist.owner == app.social.publicKey) "Saved." else "Sent to the owner. Changes appear when their app accepts them." } catch (e: Exception) { if (e is CancellationException) throw e; message = e.message } finally { busy = false } } }
-    LaunchedEffect(query) {
-        results = emptyList()
-        if (query.trim().length >= 2) try { delay(350); results = Monochrome.search(query) } catch (e: Exception) { if (e is CancellationException) throw e; message = e.message }
-    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { expanded = !expanded }) { Text(if (playlist.kind == "mix") "Contribute songs" else "Edit playlist") }
         if (expanded) {
@@ -47,15 +42,11 @@ fun SharedPlaylistEditor(playlist: SharedPlaylist, initiallyExpanded: Boolean = 
             OutlinedTextField(description, { description = it }, label = { Text("Description") })
             Button(enabled = !busy, onClick = { send(SharedEdit(playlistID = playlist.id, owner = playlist.owner, action = "rename", name = name, description = description)) }) { Text("Save details") }
             if (playlist.kind == "mix") Text("Pick up to 100 songs. Sending replaces your previous contribution. The mix takes turns between each person's songs and skips repeats.")
-            OutlinedTextField(query, { query = it }, label = { Text("Find a song") })
-            results.forEach { track ->
-                val shared = SharedTrack(title = track.title, artist = track.artist, album = track.album, durationMs = track.durationMs, sourceID = track.id, releaseID = track.releaseId, artwork = track.artwork)
-                SharedTrackChoice(shared, app.musicStreams.song(track), "remote:${track.id}" in selected) { checked -> selected = if (!checked) selected - "remote:${track.id}" else if (selected.size < 100) selected + ("remote:${track.id}" to shared) else selected }
-            }
+            OutlinedTextField(query, { query = it }, label = { Text("Find a song in your library") })
             Text("${selected.size} selected")
             if (selected.isNotEmpty()) TextButton(onClick = { selected = emptyMap() }) { Text("Clear selection") }
             library.songs.filter { query.isBlank() || SearchMatch.score(query, it.title, it.artist, it.album) != null }.take(30).forEach { song ->
-                SharedTrackChoice(SharedTrack.from(song, app.musicStreams.track(song)), song, "local:${song.id}" in selected) { checked -> selected = if (!checked) selected - "local:${song.id}" else if (selected.size < 100) selected + ("local:${song.id}" to SharedTrack.from(song, app.musicStreams.track(song))) else selected }
+                SharedTrackChoice(song.toSharedTrack(), song, "local:${song.id}" in selected) { checked -> selected = if (!checked) selected - "local:${song.id}" else if (selected.size < 100) selected + ("local:${song.id}" to song.toSharedTrack()) else selected }
             }
             Button(enabled = !busy && selected.isNotEmpty(), onClick = {
                 val tracks = selected.keys.sorted().mapNotNull { selected[it] }

@@ -62,7 +62,7 @@ fun FlacConversionRow() {
         text = {
             Text("Each one is re-encoded as AAC 256 kbps (.m4a), which frees about ${size(conversion.estimatedSaving(flacs))}. " +
                 "The FLAC files are then deleted and can't be recovered. Likes, playlists, play counts and lyrics carry over.\n\n" +
-                "Android will ask you to allow deleting files that Spitify didn't download. The song that's playing is converted next time.")
+                "Android will ask you to allow deleting files that Spitify didn't create. The song that's playing is converted next time.")
         },
         confirmButton = { TextButton(onClick = { confirming = false; conversion.start() }) { Text("Convert and delete FLAC") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },

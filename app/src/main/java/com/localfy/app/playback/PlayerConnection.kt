@@ -192,7 +192,7 @@ class PlayerConnection(
                 if (error.errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
                     "Can't play “$title”" + (ext?.let { " ($it isn't supported)" } ?: "") + " — skipping"
                 else if (error.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-                    "No connection. Downloads can play offline."
+                    "No connection. Your own music still plays offline."
                 else "Couldn't play “$title”",
             )
         }
@@ -625,13 +625,6 @@ class PlayerConnection(
             val library = repo.library.value.songs
             var pool = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 (app.taste.songRadio(seed) + sources + library).filter(::allowed).distinctBy { it.id }
-            }
-            // A single streamed song should also become a station, without saving picks to the library.
-            if (pool.size < 4 && seed.isStream) {
-                val online = try { withTimeoutOrNull(12_000) { com.localfy.app.data.music.Monochrome.search(seed.primaryArtist) }.orEmpty() }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { emptyList() }
-                pool = (pool + online.filter { it.playable }.map { app.musicStreams.register(it) }).filter(::allowed).distinctBy { it.id }
             }
             if (version != queueVersion || controller !== c || !state.value.autoplay || clearedUpNext ||
                 roomSpeed != null || c.repeatMode != Player.REPEAT_MODE_OFF || _sleepTimer.value == SleepTimer.EndOfTrack) return@launch

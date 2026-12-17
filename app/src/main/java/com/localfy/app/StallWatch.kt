@@ -72,7 +72,6 @@ object StallWatch {
         val a = app as LocalfyApp
         val song = a.player.state.value.currentId?.let(a::resolve) ?: return "nothing"
         when {
-            song.isStream -> "streamed song"
             song.isPodcast -> "episode"
             else -> "local song"
         }

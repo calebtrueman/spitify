@@ -8,11 +8,7 @@ import com.localfy.app.data.Song
 import com.localfy.app.data.db.LikedEntity
 import com.localfy.app.data.db.PlayEventEntity
 import com.localfy.app.data.db.ResumeEntity
-import com.localfy.app.data.music.Monochrome
-import com.localfy.app.data.music.OnlineArtist
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.data.music.SearchMatch
-import com.localfy.app.data.music.track as downloadedTrack
 import com.localfy.app.data.podcast.KIND_PODCAST
 import com.localfy.app.data.podcast.resumeKey
 import com.localfy.app.data.social.DeviceSync
@@ -21,6 +17,7 @@ import com.localfy.app.data.social.SharedTrack
 import com.localfy.app.data.social.SocialPacket
 import com.localfy.app.data.social.SocialRules
 import com.localfy.app.data.social.text
+import com.localfy.app.data.social.toSharedTrack
 import com.localfy.app.playback.PlayerPrefs
 import com.localfy.app.ui.theme.AccentSource
 import com.localfy.app.ui.theme.AppFont
@@ -108,11 +105,6 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         repo.start()
         observe()
         watchNetwork()
-        // Once on start: synced streams that arrived without a cover or album get their full details.
-        app.appScope.launch(Dispatchers.Default) {
-            delay(5_000)
-            moreDetails(app.musicStreams.saved.value.mapNotNull { app.musicStreams.track(it) })
-        }
     }
 
     // ---- Observing: every flow only marks its topic; the engine debounces and snapshots off the main thread ----
@@ -124,9 +116,8 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         watch(library.likedIds, LibrarySync.LIKED)
         watch(library.loaded, LibrarySync.LIKED, LibrarySync.SONGS, LibrarySync.HIDDEN_SONGS, LibrarySync.PLAYLISTS, LibrarySync.PROGRESS, LibrarySync.stats(me))
         watch(library.playlists, LibrarySync.PLAYLISTS)
-        // Files, downloads and saved streams (the library flow includes them); the engine debounces, the snapshot is off the main thread.
+        // Every song in the library (files, earlier downloads included); the engine debounces, the snapshot is off the main thread.
         watch(library.library, LibrarySync.SONGS)
-        watch(app.artistFollows.revision, LibrarySync.FOLLOWED_ARTISTS, LibrarySync.SETTINGS)
         watch(app.taste.hiddenSongs, LibrarySync.HIDDEN_SONGS)
         watch(app.taste.hiddenArtists, LibrarySync.HIDDEN_ARTISTS)
         watch(library.hiddenMixes, LibrarySync.HIDDEN_MIXES)
@@ -165,7 +156,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             manager.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     val retry = synchronized(offlineFailures) { offlineFailures.toList().also { offlineFailures.clear() } }
-                    if (retry.isNotEmpty()) { songs.forget(retry.map { it.id }); app.appScope.launch { PlaylistMatches.forget(retry, app) } }
+                    if (retry.isNotEmpty()) app.appScope.launch { PlaylistMatches.forget(retry, app) }
                     repo.libraryChanged()
                 }
             })
@@ -204,7 +195,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         return library.loaded.value && (library.rawSongs.value.isEmpty() || library.library.value.songs.isNotEmpty())
     }
 
-    private fun track(song: Song): SharedTrack = DeviceSync.tidy(SharedTrack.from(song, app.musicStreams.track(song)))
+    private fun track(song: Song): SharedTrack = DeviceSync.tidy(song.toSharedTrack())
 
     /** A local song as (key, {"track"}); null when it can't be read and was never seen. */
     private fun songItem(id: Long, known: Song? = null): Pair<String, JSONObject>? {
@@ -218,7 +209,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     private class Index(val library: Any, val books: Any, val podcasts: Any, val byKey: Map<String, List<Song>>)
     @Volatile private var index: Index? = null
 
-    /** trackKey → songs here: library files, downloads, saved streams, audiobook and podcast files. */
+    /** trackKey → songs here: library files (including earlier downloads), audiobook and podcast files. */
     private suspend fun index(): Map<String, List<Song>> = withContext(Dispatchers.Default) {
         val lib = app.library.library.value; val books = app.library.localBooks.value; val pods = app.library.localPodcasts.value
         index?.takeIf { it.library === lib && it.books === books && it.podcasts === pods }?.byKey ?: (lib.songs + books + pods)
@@ -228,28 +219,34 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
 
     /**
      * The song here for [track] (docs/library-sync.md, Matching songs): a local copy with the same key
-     * (closest length), else the catalogue stream by id, else the shared-track search. [cheap] skips
-     * the search (history and counts, which may hold thousands of songs).
+     * (closest length), else the local shared-track match. There are no catalogue streams anymore: a
+     * song that isn't on this device stays unmatched. [cheap] skips the fallback match (history and
+     * counts, which may hold thousands of songs), as does a catalogue track ([streamOnly]), which
+     * another device may still hold but this one never had as a file.
      */
     private suspend fun match(key: String, track: SharedTrack, cheap: Boolean): Song? {
-        val candidates = index()[key].orEmpty()
-        candidates.filter { !it.isStream }.minByOrNull { abs(it.durationMs - track.durationMs) }?.let { return it }
-        track.sourceID?.takeIf(Monochrome::validId)?.let { id -> return stream(id, track) }
-        candidates.firstOrNull()?.let { return it }
-        if (cheap) return null
+        index()[key].orEmpty().minByOrNull { abs(it.durationMs - track.durationMs) }?.let { return it }
+        if (cheap || streamOnly(track)) return null
         return matchLimit.withPermit {
             try { PlaylistMatches.resolve(track, app) }
             catch (e: Exception) { if (e is CancellationException) throw e; if (!online()) synchronized(offlineFailures) { offlineFailures += track }; null }
         }
     }
 
-    override fun retrying(tracks: List<SharedTrack>) { songs.forget(); app.appScope.launch { PlaylistMatches.forget(tracks, app) } }
+    override fun retrying(tracks: List<SharedTrack>) { app.appScope.launch { PlaylistMatches.forget(tracks, app) } }
+
+    /**
+     * A catalogue song (it carries a catalogue id) that has no file here. It used to play as a stream;
+     * the catalogue is gone, so it's left alone instead of being listed as missing on this device.
+     */
+    override fun streamOnly(track: SharedTrack): Boolean = track.sourceID != null
 
     // ---- Reporting ----
 
     override val topics: Set<String> = setOf(
-        // Not savedTracks: replaced by songs, and never reported again (docs/library-sync.md).
-        LibrarySync.LIKED, LibrarySync.SONGS, LibrarySync.FOLLOWED_ARTISTS, LibrarySync.HIDDEN_SONGS, LibrarySync.HIDDEN_ARTISTS,
+        // Not savedTracks or followedArtists (online catalogue, removed): what other devices hold there
+        // stays untouched, and this device adds nothing new.
+        LibrarySync.LIKED, LibrarySync.SONGS, LibrarySync.HIDDEN_SONGS, LibrarySync.HIDDEN_ARTISTS,
         LibrarySync.HIDDEN_MIXES, LibrarySync.PODCASTS, LibrarySync.PROGRESS, LibrarySync.PLAYLISTS, LibrarySync.PROFILE,
         LibrarySync.FRIENDS, LibrarySync.SAVED_SHARED, LibrarySync.SETTINGS, LibrarySync.stats(me),
     )
@@ -260,7 +257,6 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         when (topic) {
             LibrarySync.LIKED -> if (!libraryReady()) null else one(topic, db.liked().all().mapNotNull { row -> songItem(row.songId)?.let { (k, v) -> k to v.put("_addedAt", row.likedAt) } })
             LibrarySync.SONGS -> if (!libraryReady()) null else one(topic, librarySongs())
-            LibrarySync.FOLLOWED_ARTISTS -> one(topic, main { app.artistFollows.artists }.map { it.id to JSONObject().put("_artist", JSONObject().put("id", it.id).put("name", it.name).put("artwork", it.artwork)) })
             LibrarySync.HIDDEN_SONGS -> if (!libraryReady()) null else one(topic, app.taste.hiddenSongs.value.mapNotNull { id -> songItem(id) })
             LibrarySync.HIDDEN_ARTISTS -> one(topic, app.taste.hiddenArtists.value.map { SearchMatch.fold(it) to JSONObject().put("_name", it) }.filter { it.first.isNotEmpty() })
             LibrarySync.HIDDEN_MIXES -> one(topic, app.library.hiddenMixes.value.map { it to JSONObject() })
@@ -393,23 +389,14 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     }
 
     /**
-     * Every music song in the library: files, downloads and saved streams (including the ones added
-     * because another device has them); not podcasts or audiobooks. Hidden songs are included: hiding only keeps a song out of mixes and
-     * recommendations, it stays in the library (leaving it out would remove its streamed copy elsewhere). Streams and downloads
-     * carry their catalogue id, so other devices register them without a search.
+     * Every music song in the library: local files, earlier downloads included; not podcasts or
+     * audiobooks. Hidden songs are included: hiding only keeps a song out of mixes and recommendations.
      */
     private fun librarySongs(): List<Pair<String, JSONObject>> {
-        val downloads = app.musicDownloads.jobs.value.asSequence().filter { it.state == "complete" }
-            .mapNotNull { job -> job.localUri?.substringAfterLast('/')?.toLongOrNull()?.let { it to job } }.toMap()
         val memo = HashMap<String, String>()
         val out = app.library.library.value.songs.mapNotNull { song ->
             if (song.isPodcast || song.isAudiobook) return@mapNotNull null
-            val online = when {
-                song.isStream -> app.musicStreams.track(song)
-                song.sourceUri == null -> downloads[song.id]?.let { job -> app.musicStreams.track(job.id) ?: runCatching { job.downloadedTrack() }.getOrNull() }
-                else -> null
-            }
-            val track = DeviceSync.tidy(SharedTrack.from(song, online))
+            val track = track(song)
             val key = songKey(song, track, memo)
             key to JSONObject().put("track", track.copy(id = key).json()).put("_addedAt", song.dateAddedSec * 1000)
         }
@@ -417,89 +404,15 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         return out
     }
 
-    private val songs = LibrarySongs(object : LibrarySongs.Shelf<OnlineTrack> {
-        override suspend fun view(): LibrarySongs.View<OnlineTrack> = withContext(Dispatchers.Default) {
-            val local = index().filterValues { list -> list.any { !it.isStream && !it.isPodcast && !it.isAudiobook } }.keys
-            val saved = HashMap<String, MutableList<OnlineTrack>>()
-            app.musicStreams.saved.value.forEach { song ->
-                val online = app.musicStreams.track(song) ?: return@forEach
-                saved.getOrPut(songKey(song, track(song))) { ArrayList() } += online
-            }
-            LibrarySongs.View(local, saved)
-        }
-
-        override suspend fun byId(key: String, track: SharedTrack): OnlineTrack? {
-            val id = track.sourceID?.takeIf(Monochrome::validId) ?: return null
-            val song = stream(id, track)
-            keep(song, key)
-            return app.musicStreams.track(song)
-        }
-
-        override suspend fun search(key: String, track: SharedTrack): LibrarySongs.Found<OnlineTrack>? {
-            // A failure remembered by the resolver would never be searched again: this is the (at most hourly) retry.
-            if (PlaylistMatches.key(track) in PlaylistMatches.failed.value) PlaylistMatches.forget(listOf(track), app)
-            val song = try { PlaylistMatches.resolve(track, app) }
-            catch (e: Exception) { if (e is CancellationException) throw e; if (!online()) synchronized(offlineFailures) { offlineFailures += track }; return null }
-            keep(song, key)
-            if (!song.isStream) return LibrarySongs.Found.Local
-            return app.musicStreams.track(song)?.let { moreDetails(listOf(it)); LibrarySongs.Found.Stream(it) }
-        }
-
-        override suspend fun save(streams: List<OnlineTrack>) = withContext(Dispatchers.IO) { app.musicStreams.save(streams) }
-        override suspend fun unsave(streams: List<OnlineTrack>) = withContext(Dispatchers.IO) { app.musicStreams.remove(streams) }
-    }, clock = System::currentTimeMillis)
-
-    // ---- Full details for synced streams (docs/library-sync.md) ----
-
-    private val details = StreamDetails(object : StreamDetails.Catalogue {
-        override suspend fun album(releaseId: String) = Monochrome.album(releaseId)
-        override suspend fun search(query: String) = Monochrome.search(query)
-    }, register = ::registerDetails, clock = System::currentTimeMillis)
-
     /**
-     * The stream for another device's song with a catalogue id. A stream already known with its full
-     * details is used as it is (the sparse copy would add nothing); otherwise it's registered and its
-     * details are looked up in the background.
+     * Another device's library songs. There's no online catalogue here, so a song this device doesn't
+     * have as a file can't be added: it's accepted and left alone (it's reported again if its file turns
+     * up). A removal never deletes a file here: while the file is here it stays, not applied.
      */
-    private fun stream(id: String, track: SharedTrack): Song {
-        app.musicStreams.track(id)?.takeIf { !details.sparse(it) }?.let { _ -> app.musicStreams.lookup(com.localfy.app.data.music.MusicStreams.streamId(id))?.let { return it } }
-        val song = app.musicStreams.register(OnlineTrack(id, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true))
-        app.musicStreams.track(id)?.let { moreDetails(listOf(it)) }
-        return song
+    private suspend fun applySongs(changes: List<SyncChange>): List<SyncChange> {
+        val local = index().filterValues { list -> list.any { !it.isPodcast && !it.isAudiobook } }.keys
+        return changes.filter { it.present || it.key !in local }
     }
-
-    private val detailsQueue = LinkedHashMap<String, OnlineTrack>()
-    private var detailsJob: Job? = null
-
-    /** Queues [tracks] for a details lookup; a burst of songs (a first link brings thousands) is gathered first. */
-    private fun moreDetails(tracks: List<OnlineTrack>) {
-        val sparse = tracks.filter(details::sparse)
-        if (sparse.isEmpty()) return
-        synchronized(detailsQueue) {
-            sparse.forEach { detailsQueue[it.id] = it }
-            if (detailsJob?.isActive == true) return
-            detailsJob = app.appScope.launch(Dispatchers.Default) {
-                while (true) {
-                    delay(2_000)
-                    val next = synchronized(detailsQueue) { detailsQueue.values.toList().also { detailsQueue.clear() } }
-                    if (next.isEmpty()) break
-                    try { details.fill(next) } catch (e: Exception) { if (e is CancellationException) throw e }
-                }
-            }
-        }
-    }
-
-    /** Full tracks replace the sparse ones; a song whose title or artist changed keeps the key the other devices know it by. */
-    private suspend fun registerDetails(full: List<OnlineTrack>) = withContext(Dispatchers.Default) {
-        val before = full.mapNotNull { t -> app.musicStreams.lookup(com.localfy.app.data.music.MusicStreams.streamId(t.id))?.let { song -> song.id to songKey(song, track(song)) } }.toMap()
-        val songs = withContext(Dispatchers.IO) { app.musicStreams.update(full) }
-        songs.forEach { song -> before[song.id]?.let { key -> if (LibrarySync.trackKey(track(song)) != key) alias(song.id, key) } }
-    }
-
-    /** A song found for another device's [key] keeps that key here (it may be titled a little differently), so it isn't reported as a second song. */
-    private fun keep(song: Song, key: String) { if (LibrarySync.trackKey(track(song)) != key) alias(song.id, key) }
-
-    override fun waiting(collection: String, key: String) = (collection == LibrarySync.SONGS || collection == LibrarySync.SAVED_TRACKS) && songs.waiting(key)
 
     override suspend fun localHistory(): List<Pair<String, JSONObject>> = withContext(Dispatchers.Default) {
         withTimeoutOrNull(120_000) { app.library.loaded.first { it } }
@@ -530,7 +443,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             val out = HashMap<Long, com.localfy.app.data.PlayStat>()
             lastRemote.values.forEach { items ->
                 items.forEach { (key, v) ->
-                    val song = index[key]?.minByOrNull { if (it.isStream) 1 else 0 } ?: return@forEach
+                    val song = index[key]?.firstOrNull() ?: return@forEach
                     val old = out[song.id]
                     val plays = v.optInt("plays"); val skips = v.optInt("skips"); val last = v.optLong("lastPlayed")
                     out[song.id] = com.localfy.app.data.PlayStat(song.id, (old?.playCount ?: 0) + plays, maxOf(old?.lastPlayed ?: 0, last), (old?.skipCount ?: 0) + skips)
@@ -545,9 +458,10 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     override suspend fun apply(collection: String, changes: List<SyncChange>, present: Map<String, JSONObject>): List<SyncChange> = withContext(Dispatchers.Default) {
         when {
             collection == LibrarySync.LIKED -> applyLiked(changes)
-            // savedTracks comes only from 1.0.26 devices now; it means the same as songs.
-            collection == LibrarySync.SONGS || collection == LibrarySync.SAVED_TRACKS -> songs.apply(changes)
-            collection == LibrarySync.FOLLOWED_ARTISTS -> applyArtists(changes)
+            collection == LibrarySync.SONGS -> applySongs(changes)
+            // Online catalogue songs and artists: there's no catalogue here anymore. Accepted and ignored,
+            // so they're never listed as missing; the other devices keep them.
+            collection == LibrarySync.SAVED_TRACKS || collection == LibrarySync.FOLLOWED_ARTISTS -> changes
             collection == LibrarySync.HIDDEN_SONGS -> applyHiddenSongs(changes)
             collection == LibrarySync.HIDDEN_ARTISTS -> applyHiddenArtists(changes)
             collection == LibrarySync.HIDDEN_MIXES -> changes.also { list -> main { list.forEach { if (it.present) app.library.deleteMix(it.key) else app.library.restoreMix(it.key) } } }
@@ -593,17 +507,6 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             } else { keyed[change.key].orEmpty().forEach { db.liked().unlike(it) }; done += change }
         }
         return done
-    }
-
-    private suspend fun applyArtists(changes: List<SyncChange>): List<SyncChange> = changes.filter { change ->
-        if (!change.present) { main { app.artistFollows.unfollow(change.key) }; return@filter true }
-        if (main { app.artistFollows.contains(change.key) }) return@filter true
-        val artist = change.value?.optJSONObject("_artist") ?: return@filter false
-        val name = artist.text("name") ?: return@filter false
-        if (!Monochrome.validId(change.key)) return@filter false
-        // Its albums are known when following, so they aren't all announced as new releases.
-        val page = try { Monochrome.artistPage(change.key) } catch (e: Exception) { if (e is CancellationException) throw e; return@filter false }
-        main { runCatching { app.artistFollows.follow(OnlineArtist(change.key, name, artist.text("artwork")), page.albums) }.isSuccess }
     }
 
     private suspend fun applyHiddenSongs(changes: List<SyncChange>): List<SyncChange> {
@@ -795,7 +698,6 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             Setting("onlineLyrics", true, { app.lyrics.onlineEnabled.value }) { v -> app.lyrics.setOnlineEnabled(v.bool()) },
             Setting("onlineArt", true, { app.onlineArt.enabled.value }) { v -> app.onlineArt.setEnabled(v.bool()) },
             Setting("autoFixMetadata", true, { app.metadata.autoFix.value }) { v -> if (app.metadata.autoFix.value != v.bool()) app.metadata.setAutoFix(v.bool()) },
-            Setting("releaseNotifications", false, { app.artistFollows.notifications }) { v -> app.artistFollows.setNotifications(v.bool()) },
         ).filter { it.name in LibrarySync.SYNCED_SETTINGS }
     }
 

@@ -21,11 +21,6 @@ class FlacInfoTest {
         } finally { file.delete() }
     }
 
-    @Test fun idsCannotBecomePathsOrLoseDigits() {
-        assertEquals("https://tracks.monochrome.st/track/156361611655778304", Monochrome.audioUrl("156361611655778304"))
-        assertThrows(IllegalArgumentException::class.java) { Monochrome.audioUrl("../other") }
-        assertThrows(IllegalArgumentException::class.java) { Monochrome.audioUrl("") }
-    }
 
     private fun header(): ByteArray {
         val stream = ByteArray(34)

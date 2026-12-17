@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class SpotifyImporter(private val host: Host, private val concurrency: Int = 4) {
     interface Host {
-        /** The local song id for [track] (a local copy, else a catalogue stream); null when nothing matched. */
+        /** The local song id for [track] (a music file on this device); null when nothing matched. */
         suspend fun resolve(track: SharedTrack): Long?
         /** The library playlist made from [sourceURL] before, if it still exists. */
         suspend fun existing(sourceURL: String): Long?

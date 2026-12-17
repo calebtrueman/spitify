@@ -54,23 +54,12 @@ class LibraryRepository(
     val rawSongs: StateFlow<List<Song>> = _raw.asStateFlow()
     private val _rawBooks = MutableStateFlow<List<Song>>(emptyList())
 
-    val library: StateFlow<Library> = combine(_raw, metadata.overrides, metadata.artVersions, (context.applicationContext as com.localfy.app.LocalfyApp).musicStreams.saved) { raw, o, _, saved ->
-        fun key(song: Song) = com.localfy.app.data.music.SearchMatch.fold(song.title) + "|" + com.localfy.app.data.music.SearchMatch.fold(song.artist)
-        val savedBySong = saved.groupBy(::key)
-        val local = raw.map { metadata.apply(it, o[it.id]) }.map { original ->
-            val names = savedBySong[key(original)].orEmpty().filter {
-                com.localfy.app.data.music.SearchMatch.sameSong(original.title, original.artist, original.durationMs, it.title, it.artist, it.durationMs) &&
-                    (original.album.isBlank() || original.album == "Unknown album" || com.localfy.app.data.music.AudioFallback.sameRelease(original.album, it.album))
-            }.mapNotNull { it.artistNames }.distinct().singleOrNull()
-            val song = if (original.artistNames == null && names != null) original.copy(artistNames = names) else original
-            if (song.album.isNotBlank() && song.album != "Unknown album") song else {
-                val matches = savedBySong[key(song)].orEmpty().filter { it.album.isNotBlank() && it.album != "Unknown album" && kotlin.math.abs(it.durationMs - song.durationMs) <= 5000 }
-                if (matches.map { it.album }.distinct().size == 1) song.copy(album = matches.first().album, albumArtist = matches.first().albumArtist, artUrl = song.artUrl ?: matches.first().artUrl) else song
-            }
-        }
-        val localBySong = local.groupBy(::key)
-        val remote = saved.filter { stream -> localBySong[key(stream)].orEmpty().none { com.localfy.app.data.music.SearchMatch.sameSong(it.title, it.artist, it.durationMs, stream.title, stream.artist, stream.durationMs) && (stream.album.isBlank() || com.localfy.app.data.music.AudioFallback.sameRelease(it.album, stream.album)) } }
-        Library.from(mergeAlbums(local + remote))
+    /**
+     * Only files on this device. Songs once saved from the removed online catalogue (stream-only
+     * "Add to Library" items) are no longer part of the library; their rows elsewhere simply resolve to nothing.
+     */
+    val library: StateFlow<Library> = combine(_raw, metadata.overrides, metadata.artVersions) { raw, o, _ ->
+        Library.from(mergeAlbums(raw.map { metadata.apply(it, o[it.id]) }))
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, Library())
 
     /** A corrected song whose album already exists on the device joins that album instead of duplicating it. */
@@ -144,7 +133,7 @@ class LibraryRepository(
     ) { playlists, entries, lib, _ ->
         val byPlaylist = entries.groupBy { it.playlistId }
         playlists.map { p ->
-            val present = byPlaylist[p.id].orEmpty().mapNotNull { e -> (lib.songById[e.songId] ?: (context.applicationContext as com.localfy.app.LocalfyApp).musicStreams.lookup(e.songId))?.let { e.entryId to it } }
+            val present = byPlaylist[p.id].orEmpty().mapNotNull { e -> lib.songById[e.songId]?.let { e.entryId to it } }
             Playlist(
                 id = p.id,
                 name = p.name,
