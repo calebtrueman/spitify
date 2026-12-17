@@ -3,7 +3,7 @@
 # Spitify
 
 **Music, podcasts and audiobooks for Android and iPhone.**
-Play your own files, find online music, stream it, or download it for offline listening. Listen on your phone or through your car’s playback controls. No Spitify account. Recommendations are learned on your device.
+Play your own music files, podcasts and audiobooks. Listen on your phone or through your car’s playback controls. No Spitify account. Recommendations are learned on your device.
 
 Android: Kotlin · Jetpack Compose · Media3 &nbsp; | &nbsp; iPhone: SwiftUI · AVFoundation · iOS 17+
 
@@ -28,7 +28,7 @@ Android: Kotlin · Jetpack Compose · Media3 &nbsp; | &nbsp; iPhone: SwiftUI · 
 
 | Full player | Album page | Small player |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/ios-player.png" width="220" alt="iPhone full player"> | <img src="docs/screenshots/ios-album.png" width="220" alt="iPhone album page with separate library and download controls"> | <img src="docs/screenshots/ios-mini-player.png" width="220" alt="iPhone song list with the player collapsed to the bottom rail"> |
+| <img src="docs/screenshots/ios-player.png" width="220" alt="iPhone full player"> | <img src="docs/screenshots/ios-album.png" width="220" alt="iPhone album page"> | <img src="docs/screenshots/ios-mini-player.png" width="220" alt="iPhone song list with the player collapsed to the bottom rail"> |
 
 <sub>Current iPhone simulator captures. Player screens use a generated test song; the album page shows an online search result.</sub>
 
@@ -52,11 +52,8 @@ Android: Kotlin · Jetpack Compose · Media3 &nbsp; | &nbsp; iPhone: SwiftUI · 
 
 ### 🎵 Your music, Spotify-style
 - Home with quick picks, generated playlists, Jump back in, Recently added and top artists.
-- One search list ranks songs, albums, artists, playlists, podcasts, episodes and audiobooks together. Each result shows its type and creator, with an **E** badge when the source marks it explicit.
-- Online results are ready to play, even before saving them. **Play** streams online audio as it arrives. **Add to Library** saves the song without downloading it. **Download** keeps an offline copy with song details and cover art.
-- Temporary listening audio has a separate 1 GB cache. Older audio is removed first; Settings can clear it without touching downloads. See [streaming and saved music](docs/STREAMING.md).
-- Downloads include Wi-Fi-only mode, cancellation, retries, and matched backup sources when the first source fails. Online availability varies. See [music sources and checks](docs/MONOCHROME.md).
-- Download rings keep their last known progress while files are checked and saved. Album counts include completed files immediately.
+- One search list ranks your songs, albums, artists and playlists together with podcasts, episodes, audiobooks and shared or Spotify playlists. Each result shows its type and creator.
+- Online music streaming and downloading were removed in 1.0.27, after the music service they used stopped serving audio. Songs you downloaded before then are ordinary files and keep playing; songs that were only saved online no longer appear.
 - Your Library with filters, sorting, and grid or list view.
 - Album, artist, playlist, podcast and book pages share headers coloured from their cover art, title spacing and a round Play button. Song rows, page titles and forms follow the same theme throughout the app.
 - Liked Songs, playlists, and a queue you can reorder by dragging.
@@ -82,7 +79,7 @@ Android: Kotlin · Jetpack Compose · Media3 &nbsp; | &nbsp; iPhone: SwiftUI · 
 - When another device is playing, **Playing on MacBook** appears above the player. Tap it to pause, skip or seek that device, or tap **Listen here** to move the music to this one at the same spot.
 - Like Spotify, one device plays at a time: starting music on one pauses the other.
 - Open Spitify on another device and it offers to **Continue** what you were last playing.
-- **Your library is the same everywhere:** likes, saved songs, playlists, followed artists and friends, hidden items, podcasts and where you are in them, Recently played, play counts and settings like theme and crossfade. Songs aren't copied between devices: each device plays its own copy, its download or the stream. Downloads stay per device. See [how library sync works](docs/library-sync.md).
+- **Your library is the same everywhere:** likes, saved songs, playlists, followed artists and friends, hidden items, podcasts and where you are in them, Recently played, play counts and settings like theme and crossfade. Songs aren't copied between devices: each device plays its own copy of each song. See [how library sync works](docs/library-sync.md).
 - Linked devices talk end to end encrypted through the same relays as Friends. This works even with friend sharing turned off. See [how it works](docs/device-sync.md).
 
 Friends, Rooms and device sync use public relays, with no Spitify-run server. Delivery and source availability can vary. See [sharing, privacy and limits](docs/SOCIAL.md).
@@ -91,16 +88,11 @@ Friends, Rooms and device sync use public relays, with no Spitify-run server. De
 
 Open a saved playlist and choose **Edit playlist** to change its artwork, rename it, or delete it. Deletion asks first and keeps the songs in your library. Adding songs shows which playlist received them. Chosen covers appear in Home, Library, Search and widgets, and are included in device backup.
 
-Search lists **Saved album** and **Online album** separately. Album search results have a native download button beside them. It fetches the complete album and queues only missing songs; you do not have to open another page first. The album page uses the same download icon. Online artist pages show progress, possible name matches, and a retry when a request fails.
-
 ### Home screen widgets and backup
 
 iPhone has **Now Playing** with cover art and previous/play-pause/next controls, plus **Playlists**, **Albums**, **Most Played**, **Recently Played**, **Recently Added**, **Liked Songs**, and **Friends** widgets in three sizes. Music shelves show your covers and play an item when tapped. Keep the widget extension when installing through SideStore. Release checks require both the extension and its artwork-sharing permission. Android has the same music shelves, plus a **Now Playing** widget with cover art and previous/play-pause/next buttons. Playback controls and music tiles work without opening the app. The **Friends** widget opens your friends, code or listening rooms. Hold an empty Home Screen space, choose Widgets and find Spitify. Existing Quick Play and Your Library widgets update to Now Playing and Playlists.
 
 Settings, chosen covers, saved matches and friend details use the phone’s own backup system. Android restores depend on its backup service and the same app signing key; folder access may need to be granted again. iPhone settings belong to the device backup, and the friend key can travel in encrypted device backups. **Offload App** keeps iPhone app data; **Delete App** followed by a plain reinstall does not restore all settings automatically. There is no Spitify backup account.
-
-### Downloads
-Every song row shows whether it plays offline: a green mark for songs on the phone (your own files and finished downloads), or a download button on streamed songs, which becomes a progress ring you can tap to cancel. Albums, playlists, mixes and All Songs have a **Download all** button that turns into a check once everything is offline. Search results have download buttons too.
 
 ### Problem reports
 **Settings → Send problem report** shares errors the app recovered from. On Android it also includes where the app was stuck whenever the screen stopped responding, which is the quickest way to trace lag.
@@ -154,10 +146,10 @@ For the release APK, Android Auto may hide Spitify until you allow sideloaded me
 - **Auto-fix:** untagged songs are matched on Deezer or iTunes, and books on Open Library. A match is only accepted when the length matches within 3 s.
 - **Missing covers:** fetched automatically.
 - **Manual editing:** edit any song, album or book, with online suggestions or your own image.
-- Android manual edits stay in the app. On iPhone, automatic fill can write missing tags and artwork into local files; Music app library files stay read-only. Downloads include tags and cover art.
+- Android manual edits stay in the app. On iPhone, automatic fill can write missing tags and artwork into local files; Music app library files stay read-only.
 
 ### 🔊 Formats & sound
-Both apps have a 10-band equaliser. On iPhone, EQ and crossfade apply to local files and downloads; live music streams use the system player.
+Both apps have a 10-band equaliser. On iPhone, EQ and crossfade apply to your music files.
 
 **Normalize volume** is on by default. It measures decoded audio and lowers loud recordings without boosting quiet ones or raising your device volume. Format detection reads the actual audio bytes, even when a source supplies the wrong filename or format label.
 
@@ -185,7 +177,7 @@ The following details describe Android. See [the iPhone guide](ios/README.md) fo
 
 ## iPhone
 
-The iPhone app in [`ios/`](ios/) is built with SwiftUI and runs on iOS 17+. It includes online search, streaming, offline downloads, playlists, on-device mixes, synced lyrics, podcasts, audiobooks and song-detail editing.
+The iPhone app in [`ios/`](ios/) is built with SwiftUI and runs on iOS 17+. It includes playlists, on-device mixes, synced lyrics, podcasts, audiobooks and song-detail editing.
 
 - Import audio with the Files app, AirDrop, the share sheet, or Finder file sharing. Spitify’s Music and Audiobooks folders appear under **On My iPhone → Spitify**.
 - Optionally include downloaded, DRM-free songs from the Music app library. Apple Music subscription tracks cannot be played through this option.
@@ -212,7 +204,7 @@ The Android app works on regular phones and tablets as well as foldables. Its wi
 
 ## Desktop
 
-Spitify Desktop is the same app for computers, built with Kotlin and Compose Multiplatform, so it shares the phone app's code and looks the same. It plays your own music folders, streams and downloads songs, and includes podcasts, audiobooks, lyrics, Made for you mixes, Friends and Listening Rooms.
+Spitify Desktop is the same app for computers, built with Kotlin and Compose Multiplatform, so it shares the phone app's code and looks the same. It plays your own music folders and includes podcasts, audiobooks, lyrics, Made for you mixes, Friends and Listening Rooms.
 
 - **Your music folders:** Spitify watches your Music folder and any others you add in Settings, and picks up new files on its own. You can also drag files or folders onto the window.
 - **Playback:** FFmpeg plays MP3, AAC, FLAC, ALAC, Opus, Ogg, WAV, AIFF and more, with gapless playback, crossfade, normalisation and the 10-band equaliser.
@@ -222,7 +214,6 @@ Spitify Desktop is the same app for computers, built with Kotlin and Compose Mul
   - Space plays or pauses; ← and → seek.
   - Cmd/Ctrl+← and → change track; Cmd/Ctrl+F searches; Cmd/Ctrl+L opens lyrics; Esc goes back.
   - Right-click a song for its menu.
-- **Downloads:** saved as AAC 256 kbps `.m4a` in `Music/Spitify`. You can change the folder in Settings.
 
 | | Where Spitify keeps its data |
 |---|---|
@@ -316,11 +307,10 @@ scripts/          emulator setup, test music, FFmpeg build
 
 ## Privacy
 
-Your library, listening history and taste profile stay on the phone. Friends sends only the profile and music details you choose to share. Public profiles and playlists are public; direct shares are encrypted. Relays can still see the sending and receiving public keys. Spitify goes online when a feature needs it. Music search sends your query to Monochrome. Playing or downloading online music contacts the audio source; backup matching can send song, artist and album details to a public source. Streaming writes temporary audio to the listening cache. Permanent music downloads start when you request them. Other optional lookups can be switched off in Settings:
+Your library, listening history and taste profile stay on the phone. Friends sends only the profile and music details you choose to share. Public profiles and playlists are public; direct shares are encrypted. Relays can still see the sending and receiving public keys. Spitify goes online when a feature needs it. Other optional lookups can be switched off in Settings:
 
 | Feature | Service |
 |---|---|
-| Online music search, streaming and downloads | Monochrome Tracks; matched public backup sources, including Internet Archive |
 | Public Spotify playlist search and metadata | wolfXspotify public service; Spotify public embed as a fallback |
 | Friends and Rooms, when enabled | Public Nostr relays; editable in Friends |
 | Missing album art and song info | Deezer, iTunes Search |

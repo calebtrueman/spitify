@@ -142,7 +142,7 @@ wake the CPU when nothing is playing.
 **Listen here:**
 - Resolve the remote queue to local songs with the existing shared-track matcher: Android
   `PlaylistMatches.resolve(track, app)`, desktop `app.playlistMatches.resolve(track)`, iOS
-  `SharedSongMatch.resolve(track, app:)`. It finds a local copy or registers the stream.
+  `SharedSongMatch.resolve(track, app:)`. It finds a local copy; songs that aren't on the device are skipped.
 - Resolve the current song first and start it at `expectedPosition(...)`. Append the rest in order
   as they resolve, skipping failures.
 - Start playing with source `"<remote source>"` (or "From <device name>"), then send `handoff` to

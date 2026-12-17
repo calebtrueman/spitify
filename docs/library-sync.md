@@ -5,7 +5,9 @@ covers likes, saved music, playlists, followed artists and friends, hidden items
 listening progress, recently played, play counts, and portable settings.
 
 Audio files never move. A song is identified by what it is, not where it lives, and each device
-plays its own file, its own download, or the stream. Downloads stay per device.
+plays its own copy. A song that one device has and another doesn't simply isn't playable there.
+(Online streaming and downloads were removed in 1.0.27, when the music service stopped serving
+audio.)
 
 The rules live in `core/.../data/sync/LibrarySync.kt` (Android and desktop). The Swift port is
 `ios/Spitify/Sync/LibrarySync.swift`, with identical behaviour and JSON. Read the KDoc there first.
@@ -21,8 +23,8 @@ The rules live in `core/.../data/sync/LibrarySync.kt` (Android and desktop). The
   device). A device shows its own counts plus every other device's.
 - **What counts as a change:** `meaning(value)`, the value without `track` and without fields whose
   names start with `_`, in canonical form (sorted keys, whole numbers without `.0`). Song details and
-  `_…` fields travel but never count as a change. A local file's tags and the catalogue's details
-  always differ a little; without this, devices would correct each other forever.
+  `_…` fields travel but never count as a change. Two devices' tags for the same song always
+  differ a little; without this, devices would correct each other forever.
 
 ## The platform's two jobs
 
@@ -37,9 +39,9 @@ The rules live in `core/.../data/sync/LibrarySync.kt` (Android and desktop). The
    - For history, call `add(HISTORY, key, value)` for each new local play instead.
 2. **Apply.** `receive(doc)` returns `SyncChange`s. For each one, make it true locally, then call
    `applied(change)`.
-   - If a song can't be matched yet (offline, or not in the catalogue), skip `applied`. It stays in
-     `pending(collection)`; retry when the library changes, when the network returns, and once an
-     hour.
+   - If a song can't be matched yet (its file isn't on this device), skip `applied`. It stays in
+     `pending(collection)`; retry when the library changes. Exceptions: `songs` (see "Library
+     songs") and catalogue-only items from older versions (see "Older devices").
    - Removals of things that aren't there count as applied.
    - **Applying must not trigger a report that undoes it.** Call `applied` before the platform's
      observer reports again, or suppress reports while applying.
@@ -48,28 +50,25 @@ The rules live in `core/.../data/sync/LibrarySync.kt` (Android and desktop). The
 
 Values carry `"track"`: a `SharedTrack` with `id` = the key. To find the local song:
 
-1. A local song (file or download) whose `trackKey(title, artist)` equals the key, preferring the
-   closest `durationMs`.
-2. Otherwise, a catalogue stream. If `track.sourceID` is set, register that track.
-3. Otherwise, the existing shared-track resolver:
+1. A local song whose `trackKey(title, artist)` equals the key, preferring the closest
+   `durationMs`.
+2. Otherwise, the existing shared-track resolver, which matches against the local library only:
    - Android: `PlaylistMatches.resolve(track, app)`
    - desktop: `app.playlistMatches.resolve(track)`
    - iOS: `SharedSongMatch.resolve(track, app:)`
 
-Build outgoing values with `LibrarySync.trackValue(SharedTrack.from(song, onlineTrack))`. Set
-`sourceID` whenever the song is a stream or a download. For a plain local file, the platform may
-look up the catalogue id in the background later. That changes no key, because keys are titles and
-artists.
+Build outgoing values with `LibrarySync.trackValue(SharedTrack.from(song))`. New values carry no
+catalogue id (`sourceID`); keys are titles and artists.
 
 ## Collections
 
 | Collection | Key | Value | Notes |
 |---|---|---|---|
 | `liked` | `trackKey` | `{track, _addedAt}` | Liked Songs. Order is by `_addedAt`, newest first. |
-| `songs` | `trackKey` | `{track, _addedAt}` | **Every song in the music library** on this device: local files, downloads and saved streams (not podcasts or audiobooks; hidden songs included). A device that receives a song it doesn't have adds it to its library as a saved stream, so the libraries match without copying files. See "Library songs" below. |
-| `savedTracks` | `trackKey` | `{track, _addedAt}` | 1.0.26 only. It's still applied when received (treated like `songs`), but no longer reported: never call `report` for it again, because reporting it empty would remove every saved stream elsewhere. |
-| `savedAlbums` | `"m:" + catalogue album id` | `{_album: {id, title, artist, artwork, year}, _addedAt}` | If the platform has saved online albums. |
-| `followedArtists` | catalogue artist id | `{_artist: {id, name, artwork}}` | Follows from `ArtistFollows`. |
+| `songs` | `trackKey` | `{track, _addedAt}` | **Every music file in the library** on this device (not podcasts or audiobooks; hidden songs included). Songs another device has but this one doesn't are held and reported back unchanged, never added. See "Library songs" below. |
+| `savedTracks` | `trackKey` | `{track, _addedAt}` | 1.0.26 only (saved streams). Ignored when received and never reported. |
+| `savedAlbums` | `"m:" + catalogue album id` | `{_album: {id, title, artist, artwork, year}, _addedAt}` | Older versions only (saved online albums). |
+| `followedArtists` | catalogue artist id | `{_artist: {id, name, artwork}}` | Older versions only (catalogue artist follows). Not reported by 1.0.27; received items are not shown. |
 | `hiddenSongs` | `trackKey` | `{track}` | |
 | `hiddenArtists` | `SearchMatch.fold(name)` | `{_name}` | |
 | `hiddenMixes` | mix key | `{}` | Deleted Made-for-you mixes. |
@@ -130,51 +129,30 @@ Examples: "Bring back deleted mixes" and "Show hidden again".
 
 ### Library songs (`songs`)
 
-**Report:** every music song in the library, keyed by `trackKey`:
-- local files and downloads;
-- saved streams, including the ones added because another device has them.
-
-Leave out podcasts and audiobooks. Hidden songs stay in: hiding only keeps a song out of mixes, and it's still in the library. Set `track.sourceID` when it's known, so other
-devices can register the stream without a search.
+**Report:** every music file in the library, keyed by `trackKey`. Leave out podcasts, audiobooks
+and any leftover `stream:` songs from older versions. Hidden songs stay in: hiding only keeps a song
+out of mixes, and it's still in the library. Don't send catalogue ids.
 
 **Apply an addition:**
-1. If a local song (file or download) has the key, it's already there: call `applied`.
-2. Otherwise, register the stream and add it to the saved streams, so it shows in All Songs, its
-   album and its artist. Then call `applied`.
-3. If no stream can be found yet, leave it pending. It appears under "Couldn't find on this device".
+1. If a local file has the key, it's already there: call `applied`.
+2. Otherwise **hold it**: call `applied`, keep the item in the sync state (it survives restarts),
+   and keep reporting it back unchanged. Don't add it, search for it, or list it under "Couldn't
+   find on this device". Holding is required: `applied` puts the item into this device's own
+   report, so dropping it later would send a removal to every other device.
 
 **Apply a removal:**
-- If this device has the song only as a saved stream, remove it from the saved streams, then call
-  `applied`.
-- If the song is a local file or download here, **do nothing and don't call `applied`**. A file is
-  never deleted from another device. The song stays in this device's library while the file is
+- If the song is a local file here, **do nothing and don't call `applied`**. A file is never
+  deleted because of another device. The song stays in this device's library while the file is
   here, and the removal is remembered.
-- If there's no such song here, call `applied`.
+- Otherwise call `applied` and drop the held copy.
 
-**Matching many songs:** a first link can bring thousands of songs. Match them in the background, at
-most 4 at a time. Prefer `sourceID`, so no search is needed. Retry unmatched songs at most once an
-hour.
+### Older devices (1.0.26 and earlier)
 
-### Full details for synced streams
-
-A song from another device often arrives with little information:
-- a file's tags, with no cover;
-- or just a catalogue id.
-
-**After adding a stream for a synced song,** fetch its full catalogue details in the background:
-album, cover, artist credits and track number.
-
-1. If `track.releaseID` is a valid id, get `Monochrome.album(releaseID)` and take the track with
-   this `sourceID`. Remember each album for the session, so one lookup serves all its songs.
-2. Otherwise, run `Monochrome.search("<title> <artist>")` and take the result whose id equals
-   `sourceID`.
-3. Register that full track. `MusicStreams.register` merges it into the stream, and the library's
-   album and artist pages pick it up.
-
-**Rules:**
-- Skip streams that already have a cover and an album.
-- Run at most 4 lookups at a time, and don't repeat a failed one for an hour.
-- Run the same check once on start for synced streams that are missing a cover or album.
+Older versions could save online streams and send catalogue ids.
+- `savedTracks` and `followedArtists`: accept, ignore, never report.
+- Likes, hidden songs and playlist entries that only point at a catalogue song: don't show them and
+  don't list them as "Couldn't find". Keep them (held or pending) and report them back unchanged,
+  so no removal goes out. If the song's file turns up later, they match it.
 
 ### Playlist ids
 
@@ -223,8 +201,7 @@ Nothing is deleted on link, because there are no tombstones yet.
 These matter, because Android had serious lag from main-thread work:
 - Build snapshots off the main thread.
 - Never report on every tick: progress at most once a minute; everything else debounced.
-- Matching remote songs can search the catalogue. Do it in the background, at most 4 at a time, and
-  never block the UI.
+- Match remote songs in the background and never block the UI.
 
 ## UI
 
