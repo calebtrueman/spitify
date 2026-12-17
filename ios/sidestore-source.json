@@ -32,6 +32,15 @@
       },
       "versions": [
         {
+          "version": "1.0.27",
+          "buildVersion": "32",
+          "date": "2026-12-17T16:34:44Z",
+          "localizedDescription": "Spitify 1.0.27 fixes the queue and Android Auto, and removes online streaming now that the music service has stopped serving audio.\n\n- **Queue fixes on every device:** songs you queue stay next when you jump ahead, tapping a song in the queue plays that song even after the list changed, duplicates in a playlist play the copy you tapped, the queue comes back in the right order after a restart, and adding songs after the queue ended plays them. Shuffle from a car, watch or headset keeps your queued songs next.\n- **Android Auto:** the shuffle and podcast skip buttons now appear in the car, tapping a song plays the right one, lists fill in after a cold start, \"Play X\" tells you when nothing matched, voice search no longer freezes the phone, and closing recent apps doesn't stop the music while you're driving.\n- **Online streaming and downloads removed:** the music service they used no longer serves audio, so online songs, albums, Add to Library and Download are gone. Songs you downloaded before are ordinary files and keep playing. Podcasts and audiobooks are unchanged. Spotify imports and shared playlists now use the songs in your library.\n- **Library sync:** each device now lists every song in its library. A song another device has stays on that device and isn't copied here.\n- **Desktop:** volume slider and Discord \"Listening to Spitify\".\n\nDesktop installers aren't signed yet:\n- **Mac:** open Spitify once, then go to System Settings \u203a Privacy & Security and click **Open Anyway*",
+          "downloadURL": "https://github.com/calebtrueman/spitify/releases/download/v1.0.27/Spitify-1.0.27-unsigned.ipa",
+          "size": 120355519,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.0.26",
           "buildVersion": "31",
           "date": "2026-10-07T18:53:41Z",
