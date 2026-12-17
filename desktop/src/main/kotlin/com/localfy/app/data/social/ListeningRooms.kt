@@ -1,8 +1,6 @@
 package com.localfy.app.data.social
 
 import com.localfy.app.data.Song
-import com.localfy.app.data.music.Monochrome
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.data.music.SearchMatch
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,10 +39,6 @@ class ListeningRooms(
     private val player: RoomPlayer,
     private val scope: CoroutineScope,
     private val librarySongs: () -> List<Song>,
-    private val registerStream: (OnlineTrack) -> Song,
-    private val searchOnline: suspend (String) -> List<OnlineTrack> = Monochrome::search,
-    /** The catalogue track behind a streamed song (Android: MusicStreams.track). */
-    private val trackFor: (Song) -> OnlineTrack? = { null },
 ) {
     private var applying: Job? = null
     private var playedTrack: String? = null
@@ -62,7 +56,7 @@ class ListeningRooms(
     fun host(name: String) {
         hostTracks.clear()
         val songs = player.queue.filterNotNull().filter(::music).take(200)
-        social.hostRoom(name, songs.map { SharedTrack.from(it, trackFor(it)) })
+        social.hostRoom(name, songs.map(::sharedTrackOf))
         scope.launch { tick() }
     }
     suspend fun approve(incoming: IncomingRoomRequest, allowed: Boolean) {
@@ -103,11 +97,9 @@ class ListeningRooms(
 
     private suspend fun match(track: SharedTrack): Song {
         fun same(title: String, artist: String, duration: Long) = SearchMatch.fold(title) == SearchMatch.fold(track.title) && SearchMatch.fold(artist) == SearchMatch.fold(track.artist) && (track.durationMs == 0L || kotlin.math.abs(duration - track.durationMs) < 5000)
-        withContext(Dispatchers.Default) { librarySongs().firstOrNull { same(it.title, it.artist, it.durationMs) } }?.let { return it }
-        val online = track.sourceID?.let { OnlineTrack(it, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true) }
-            ?: searchOnline("${track.title} ${track.artist}").firstOrNull { same(it.title, it.artist, it.durationMs) }
-            ?: error("No matching copy of “${track.title}” was found.")
-        return registerStream(online)
+        // Everyone plays their own copy: a song that isn't on this computer can't join the room here.
+        return withContext(Dispatchers.Default) { librarySongs().firstOrNull { same(it.title, it.artist, it.durationMs) } }
+            ?: error("“${track.title}” isn't on this computer.")
     }
     private suspend fun append(tracks: List<SharedTrack>) {
         val current = room ?: return
@@ -124,7 +116,7 @@ class ListeningRooms(
         if (!isHost) { if (SocialRules.now - current.observedAt > 45_000) { if (player.isPlaying) player.setPlaying(false); messages.value = "Waiting for the host to reconnect." }; return }
         val entries = player.queue.mapIndexedNotNull { index, song -> song?.let { index to it } }.filter { music(it.second) }.take(200)
         val songs = entries.map { it.second }
-        val tracks = songs.mapIndexed { index, song -> hostTracks.getOrPut("$index:${song.id}") { SharedTrack.from(song, trackFor(song)) } }
+        val tracks = songs.mapIndexed { index, song -> hostTracks.getOrPut("$index:${song.id}") { sharedTrackOf(song) } }
         val keys = songs.mapIndexed { index, song -> "$index:${song.id}" }.toSet(); hostTracks.keys.retainAll(keys)
         val currentID = tracks.getOrNull(entries.indexOfFirst { it.first == player.currentIndex })?.id
         val update = current.copy(queue = tracks, currentID = currentID, positionMs = player.positionMs.coerceIn(0, 86_400_000), playing = player.isPlaying && currentID != null, speed = player.speed, observedAt = SocialRules.now, revision = current.revision + 1)

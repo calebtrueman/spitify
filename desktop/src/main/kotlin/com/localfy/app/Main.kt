@@ -209,7 +209,6 @@ private fun SpitifyContent(app: LocalfyApp) {
         LaunchedEffect(Unit) {
             app.start()
             app.rooms
-            launch { runCatching { app.artistFollows.refresh() } }
         }
         LocalfyRoot()
     }

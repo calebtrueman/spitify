@@ -16,7 +16,7 @@ fun ShareMusicButton(name: String, songs: List<Song>, kind: String = "playlist")
     val app = LocalContainer.current
     val actions = LocalApp.current
     IconButton(enabled = songs.isNotEmpty(), onClick = {
-        runCatching { val playlist = app.social.create(name, songs, { app.musicStreams.track(it) }, kind); actions.navigate(Routes.sharedPlaylist(playlist.key)) }
+        runCatching { val playlist = app.social.create(name, songs, kind); actions.navigate(Routes.sharedPlaylist(playlist.key)) }
             .onFailure { Toasts.show(it.message) }
     }) { Icon(Icons.Rounded.Share, "Share with friends") }
 }

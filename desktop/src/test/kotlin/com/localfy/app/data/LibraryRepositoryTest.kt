@@ -30,11 +30,11 @@ class LibraryRepositoryTest {
 
     private class Env(val library: LibraryRepository, val metadata: MetadataRepository, val art: OnlineArtRepository)
 
-    private fun env(watch: Boolean = false, saved: MutableStateFlow<List<Song>> = MutableStateFlow(emptyList())): Env {
+    private fun env(watch: Boolean = false): Env {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
         val art = OnlineArtRepository(cache, data).apply { setEnabled(false) }
         val metadata = MetadataRepository(scope, art, data, cache)
-        val library = LibraryRepository(scope, metadata, saved, dataDir = data, cacheDir = cache, defaultFolders = listOf(music), watchFolders = watch)
+        val library = LibraryRepository(scope, metadata, dataDir = data, cacheDir = cache, defaultFolders = listOf(music), watchFolders = watch)
         repos += library
         return Env(library, metadata, art)
     }
@@ -147,8 +147,7 @@ class LibraryRepositoryTest {
 
     @Test fun overridesAndSavedStreamsMerge() {
         buildLibrary()
-        val saved = MutableStateFlow<List<Song>>(emptyList())
-        val e = env(saved = saved)
+        val e = env()
         scan(e.library)
         val one = TestAudio.waitFor(value = { e.library.library.value.songs.firstOrNull { it.title == "One" } }) { it != null }!!
         runBlocking { e.metadata.save(listOf(one), MetadataEdit(title = "Uno", album = "Renamed")).join() }
@@ -156,10 +155,6 @@ class LibraryRepositoryTest {
         assertEquals("Renamed", renamed.album)
         assertEquals(e.metadata.syntheticAlbumId("Renamed", "The Band"), renamed.albumId)
         assertEquals("One", e.library.rawSongs.value.first { it.id == one.id }.title)
-
-        val stream = Song(9_000_001, "Streamed", "Someone", "Online", 77, "Someone", 200_000, 1, 1, 2020, null, "", 0, 0, null, sourceUri = "spitify:track:1")
-        saved.value = listOf(stream)
-        TestAudio.waitFor(value = { e.library.library.value.songs.map { it.title } }) { "Streamed" in it }
 
         runBlocking { e.metadata.reset(listOf(one)).join() }
         TestAudio.waitFor(value = { e.library.library.value.songs.firstOrNull { it.id == one.id }?.title }) { it == "One" }
@@ -192,16 +187,21 @@ class LibraryRepositoryTest {
         assertEquals("Road trip!", playlists.single().name)
         assertTrue(playlists.single().songs.isEmpty())
 
-        // With a stream lookup the entries resolve, in the reordered order, with entry ids.
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
-        val art = OnlineArtRepository(cache, data).apply { setEnabled(false) }
-        val lookup = LibraryRepository(scope, MetadataRepository(scope, art, data, cache), streamLookup = { id -> fakeSong(id) },
-            dataDir = data, cacheDir = cache, defaultFolders = listOf(music), watchFolders = false).also { repos += it }
-        val p = TestAudio.waitFor(value = { lookup.playlists.value.firstOrNull() }) { it != null && it.songs.size == 4 }!!
-        assertEquals(listOf(3L, 1L, 2L, 4L), p.songs.map { it.id })
-        assertEquals(4, p.entryIds.distinct().size)
+        // Entries for songs that are files here resolve, in order, with entry ids; the others (e.g.
+        // songs once saved from the retired online catalogue, negative ids) stay stored but hidden.
+        buildLibrary()
+        val lookup = env().library
+        scan(lookup)
+        val files = TestAudio.waitFor(value = { lookup.library.value.songs }) { it.size == 3 }.map { it.id }
+        val online = -4_611_686_018_427_387_905L
+        runBlocking { lookup.deletePlaylist(playlists.single().id).join(); lookup.createPlaylist("Mixed", listOf(files[2], online, files[0], files[1])) }
+        val p = TestAudio.waitFor(value = { lookup.playlists.value.firstOrNull() }) { it != null && it.songs.size == 3 }!!
+        assertEquals(listOf(files[2], files[0], files[1]), p.songs.map { it.id })
+        assertEquals(3, p.entryIds.distinct().size)
+        assertEquals(4, lookup.playlistDb.value.entries.count { it.playlistId == p.id })
         runBlocking { lookup.removeFromPlaylist(p.id, p.entryIds[1]).join() }
-        TestAudio.waitFor(value = { lookup.playlists.value.first().songs.map { it.id } }) { it == listOf(3L, 2L, 4L) }
+        TestAudio.waitFor(value = { lookup.playlists.value.first().songs.map { it.id } }) { it == listOf(files[2], files[1]) }
+        assertTrue(lookup.playlistDb.value.entries.any { it.songId == online })
 
         // Playlist cover round trip.
         val img = File(root, "cover.jpg").apply { writeBytes(TestAudio.cover(1500)) }

@@ -1,7 +1,6 @@
 package com.localfy.app.data.social
 
 import com.localfy.app.data.Song
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.desktop.AppPaths
 import com.localfy.app.desktop.JsonStore
 import kotlinx.coroutines.CancellationException
@@ -136,9 +135,8 @@ class SocialRepository(
         check(state.playlists.size < 500 || playlist.key in state.playlists) { "Your shared playlist library is full." }
         state.playlists[playlist.key] = playlist; persist()
     }
-    /** [track] gives the catalogue track behind a streamed song (Android passes its MusicStreams). */
-    fun create(name: String, songs: List<Song>, track: (Song) -> OnlineTrack? = { null }, kind: String = "playlist"): SharedPlaylist {
-        val playlist = SharedPlaylist(owner = publicKey, name = name, image = songs.firstOrNull()?.artUrl?.takeIf(SocialRules::publicURL), kind = kind, tracks = songs.map { SharedTrack.from(it, track(it)) })
+    fun create(name: String, songs: List<Song>, kind: String = "playlist"): SharedPlaylist {
+        val playlist = SharedPlaylist(owner = publicKey, name = name, image = songs.firstOrNull()?.artUrl?.takeIf(SocialRules::publicURL), kind = kind, tracks = songs.map(::sharedTrackOf))
         save(playlist); return playlist
     }
     fun copy(playlist: SharedPlaylist): SharedPlaylist {
@@ -260,3 +258,12 @@ class SocialRepository(
         }
     }
 }
+
+/**
+ * How a song on this computer travels to friends and other devices: title, artist, album, length
+ * and public artwork. Songs are always local files now, so there's no catalogue id (`sourceID`).
+ */
+fun sharedTrackOf(song: Song): SharedTrack = SharedTrack(
+    title = song.title, artist = song.artist, album = song.album, durationMs = song.durationMs,
+    artwork = song.artUrl?.takeIf(SocialRules::publicURL),
+)

@@ -1,7 +1,6 @@
 package com.localfy.app.data.social
 
 import com.localfy.app.data.Song
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.desktop.AppPaths
 import com.localfy.app.desktop.JsonStore
 import com.localfy.app.playback.PlayerUiState
@@ -37,8 +36,6 @@ interface DevicePlayer {
     val positionMs: StateFlow<Long>
     /** The song behind a queue id, or null when it can no longer be resolved. */
     fun song(id: Long): Song?
-    /** The catalogue track behind a streamed song, if any. */
-    fun online(song: Song): OnlineTrack?
     fun setPlaying(playing: Boolean)
     fun next()
     fun previous()
@@ -417,7 +414,7 @@ class DeviceSyncRepository(
         val songs = ids.map { player.song(it) }
         val current = songs.getOrNull(index)
         val entries = songs.mapIndexedNotNull { i, song ->
-            song?.let { tracks.getOrPut(it.id) { SharedTrack.from(it, player.online(it)) } }?.takeIf { it.valid() }?.let { i to it }
+            song?.let { tracks.getOrPut(it.id) { sharedTrackOf(it) } }?.takeIf { it.valid() }?.let { i to it }
         }
         tracks.keys.retainAll(songs.mapNotNull { it?.id }.toSet())
         val at = entries.indexOfFirst { it.first == index }

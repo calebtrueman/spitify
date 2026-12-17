@@ -42,15 +42,9 @@ class PlayerConnection(
     private val resumePosition: suspend (key: String) -> Long,
     private val saveProgress: (key: String, posMs: Long, durMs: Long) -> Unit,
     private val setPlayed: (key: String, played: Boolean, durMs: Long) -> Unit,
-    /** An https URL for a streamed ("spitify://music/<id>") song, or null when offline. */
-    private val streamUrl: suspend (Song) -> String?,
-    /** The engine couldn't open this stream URL (Android: the data source tries the next source itself). */
-    private val streamFailed: (Song, String) -> Unit = { _, _ -> },
     private val scope: CoroutineScope,
     private val hiddenSongs: () -> Set<Long> = { emptySet() },
     private val hiddenArtists: () -> Set<String> = { emptySet() },
-    /** Online songs for a station when a lone streamed song has too few library matches (registered, playable). */
-    private val onlineStation: suspend (Song) -> List<Song> = { emptyList() },
     /** Suspends until the library has loaded (the saved queue is restored after it, up to 5 s). */
     private val awaitLibrary: suspend () -> Unit = {},
     private val engine: AudioEngine = FfmpegAudioEngine(),
@@ -214,16 +208,17 @@ class PlayerConnection(
         errored = true
         engineState = PlaybackState.IDLE
         consecutiveErrors++
-        // Unsupported/corrupt file or dropped stream: move on instead of stalling the queue.
+        // Unsupported, corrupt or missing file: move on instead of stalling the queue. Only keep playing
+        // if it was playing: a restored queue whose file is gone must not start music by itself.
         val next = QueueRules.nextIndex(entries.size, index, repeatMode)
-        if (next != null && next != index && consecutiveErrors < entries.size) moveTo(next, 0, play = true, reason = Reason.SEEK)
+        if (next != null && next != index && consecutiveErrors < entries.size) moveTo(next, 0, play = playWhenReady, reason = Reason.SEEK)
         refillQueue()
         val title = song?.title ?: "this track"
         val ext = song?.fileName?.substringAfterLast('.', "")?.uppercase()?.takeIf { it.isNotEmpty() }
         _messages.tryEmit(
             when (error.kind) {
                 EngineError.Kind.UNSUPPORTED -> "Can't play “$title”" + (ext?.let { " ($it isn't supported)" } ?: "") + " — skipping"
-                EngineError.Kind.NETWORK -> "No connection. Downloads can play offline."
+                EngineError.Kind.NETWORK -> "Couldn't reach “$title”. Check your connection."
                 EngineError.Kind.OTHER -> "Couldn't play “$title”"
             },
         )
@@ -311,10 +306,8 @@ class PlayerConnection(
 
     private fun trackFor(entry: QueueEntry): EngineTrack {
         val song = entry.song
-        val remote = song.isStream || song.sourceScheme == "http" || song.sourceScheme == "https"
-        return EngineTrack(entry.uid, song.id, song.title, spoken = song.isSpoken, isRemote = remote,
-            url = { if (song.isStream) streamUrl(song) else song.sourceUri },
-            failed = if (song.isStream) { url -> streamFailed(song, url) } else null)
+        val remote = song.sourceScheme == "http" || song.sourceScheme == "https"
+        return EngineTrack(entry.uid, song.id, song.title, spoken = song.isSpoken, isRemote = remote, url = { song.sourceUri })
     }
 
     /** Tells the engine what follows the current entry (gapless, or crossfaded). */
@@ -508,7 +501,11 @@ class PlayerConnection(
         when (engineState) {
             // Not prepared (restored queue failed, or after an error): load where we were.
             PlaybackState.IDLE -> { prepareCurrent(lastPosition.takeIf { engine.currentUid == null } ?: engine.positionMs, play = true); return }
-            PlaybackState.ENDED -> { prepareCurrent(0, play = true); return }
+            // The queue ran out: play what was added since, else the last song again.
+            PlaybackState.ENDED -> {
+                if (index + 1 < entries.size) moveTo(index + 1, 0, play = true, reason = Reason.SEEK) else prepareCurrent(0, play = true)
+                return
+            }
         }
         playWhenReady = true
         engine.play()
@@ -551,14 +548,20 @@ class PlayerConnection(
         _position.value = ms
     }
 
-    fun skipTo(index: Int): Unit = synchronized(lock) {
-        if (index !in entries.indices) return@synchronized
+    /**
+     * Plays queue entry [index]. [songId], when given, is the song the caller saw there: if the queue
+     * changed meanwhile (a refill trimmed the history, another device edited it), nothing happens
+     * rather than playing a different song.
+     */
+    fun skipTo(index: Int, songId: Long? = null): Unit = synchronized(lock) {
+        if (index !in entries.indices || songId != null && entries[index].song.id != songId) return@synchronized
         if (index == this.index && engine.currentUid == entries[index].uid) { seekTo(0); play() }
         else moveTo(index, 0, play = true, reason = Reason.SEEK)
     }
 
-    fun removeAt(index: Int): Unit = synchronized(lock) {
-        if (index !in entries.indices) return@synchronized
+    /** Removes queue entry [index]; with [songId], only if that song is still there (see [skipTo]). */
+    fun removeAt(index: Int, songId: Long? = null): Unit = synchronized(lock) {
+        if (index !in entries.indices || songId != null && entries[index].song.id != songId) return@synchronized
         val removed = entries.removeAt(index)
         if (!removed.manual) unshuffledOrder = unshuffledOrder?.let { it - removed.song.id }
         when {
@@ -727,15 +730,8 @@ class PlayerConnection(
             fun allowed(song: Song) = song.playable && !song.isPodcast && !song.isAudiobook && song.id !in failed &&
                 song.id !in hiddenIds && song.creditedArtists.none { it in hiddenNames }
             // Ranking a radio scores every song in the library: keep it off the UI thread.
-            var pool = withContext(computeDispatcher) {
+            val pool = withContext(computeDispatcher) {
                 (radio(seed) + sources + librarySongs()).filter(::allowed).distinctBy { it.id }
-            }
-            // A single streamed song should also become a station, without saving picks to the library.
-            if (pool.size < 4 && seed.isStream) {
-                val online = try { withTimeoutOrNull(12_000) { onlineStation(seed) }.orEmpty() }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { emptyList() }
-                pool = (pool + online.filter { it.playable }).filter(::allowed).distinctBy { it.id }
             }
             synchronized(lock) {
                 if (version != queueVersion || !_state.value.autoplay || clearedUpNext ||
@@ -830,6 +826,10 @@ class PlayerConnection(
     }
 
     private fun saveQueue() {
+        // Until the saved queue is restored (that waits for the library), there's nothing to save: a
+        // setting changed meanwhile (autoplay from another device, repeat from a media key) must not
+        // overwrite it with an empty queue.
+        if (!connected && entries.isEmpty()) return
         val snapshot = entries.toList()
         val pos = if (engine.currentUid != null) engine.positionMs else lastPosition
         prefs.edit {
@@ -844,27 +844,34 @@ class PlayerConnection(
     }
 
     private suspend fun restoreQueue() {
+        // Everything is read before waiting for the library, as one snapshot of the saved queue.
         val ids = prefs.getString(KEY_QUEUE, null)?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
         if (ids.isEmpty()) return
-        withTimeoutOrNull(5_000) { awaitLibrary() }
         val manual = prefs.getString(KEY_MANUAL, null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty().toSet()
         val autoplayItems = prefs.getString(KEY_AUTOPLAY_ITEMS, null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty().toSet()
-        val restored = ids.mapIndexedNotNull { i, id -> resolve(id)?.let { i to it } }
-        if (restored.isEmpty()) return
         val savedIndex = prefs.getInt(KEY_INDEX, 0)
         val position = prefs.getLong(KEY_POSITION, 0)
+        withTimeoutOrNull(5_000) { awaitLibrary() }
+        // Songs that are gone (deleted files, songs from the retired online catalogue) are left out.
+        val restored = ids.mapIndexedNotNull { i, id -> resolve(id)?.takeIf { it.playable }?.let { i to it } }
+        if (restored.isEmpty()) return
         synchronized(lock) {
             if (entries.isNotEmpty()) return // the user started something meanwhile
             val at = restored.indexOfFirst { it.first >= savedIndex }.let { if (it < 0) restored.lastIndex else it }
+            // The saved position belongs to the saved song; when that song is gone, start the next one from the top.
+            val start = if (restored[at].first == savedIndex) position else 0L
             sourceSongs = restored.filter { it.first !in autoplayItems && it.first !in manual }.map { it.second }
             restored.mapTo(entries) { (i, song) -> newEntry(song, manual = i in manual, autoplay = i !in manual && i in autoplayItems) }
-            repeatMode = prefs.getInt(KEY_REPEAT, RepeatMode.OFF)
+            // Repeat was read with the other settings at start-up (and may have been changed since).
             index = at
             onTransition(entries[at], Reason.PLAYLIST_CHANGED)
             playWhenReady = false
-            engine.load(trackFor(entries[at]), position, play = false)
+            engine.load(trackFor(entries[at]), start, play = false)
             sentNext = null
-            _position.value = position
+            _position.value = start
+            // onTransition saved the queue before the engine knew the position: save it again with it.
+            lastPosition = start
+            saveQueue()
             syncNext()
             publish()
         }

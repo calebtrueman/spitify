@@ -74,8 +74,8 @@ class SocialRepositoryTest {
         val hostPlayer = FakePlayer(mutableListOf(song(1, "One"), song(2, "Two")))
         val guestPlayer = FakePlayer(mutableListOf())
         val library = listOf(song(1, "One"), song(2, "Two"))
-        val hostRooms = onUi { ListeningRooms(host, hostPlayer, scope, { library }, { error("no streams") }) }
-        val guestRooms = onUi { ListeningRooms(guest, guestPlayer, scope, { library }, { error("no streams") }) }
+        val hostRooms = onUi { ListeningRooms(host, hostPlayer, scope, { library }) }
+        val guestRooms = onUi { ListeningRooms(guest, guestPlayer, scope, { library }) }
         val room = onUi { hostRooms.host("Friday"); hostRooms.room!! }
         onUi { guest.joinRoom(SocialLink("room", host.publicKey, room.id)) }
         eventually { onUiBlocking { host.rooms.requests.any { it.sender == guest.publicKey } } }

@@ -123,7 +123,7 @@ fun SearchScreen() {
             return@LazyVerticalGrid
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }, key = "results") { OnlineMusicPanel(query) }
+        item(span = { GridItemSpan(maxLineSpan) }, key = "results") { MixedSearchPanel(query) }
     }
 
 }

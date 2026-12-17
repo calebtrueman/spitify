@@ -5,7 +5,6 @@ import com.localfy.app.data.db.PlayStatEntity
 import com.localfy.app.data.db.PlaylistEntity
 import com.localfy.app.data.db.PlaylistEntryEntity
 import com.localfy.app.data.meta.MetadataRepository
-import com.localfy.app.data.music.AudioFallback
 import com.localfy.app.data.music.SearchMatch
 import com.localfy.app.desktop.AppPaths
 import kotlinx.coroutines.CancellationException
@@ -82,20 +81,19 @@ data class SmartCollection(val kind: Kind, val songs: List<Song>) {
 
 /**
  * The music library on this computer: songs found in the library folders (default: the user's
- * Music folder), plus saved online songs, with the user's metadata corrections applied; likes,
+ * Music folder), with the user's metadata corrections applied; likes,
  * play stats, playlists, smart shelves and generated mixes. Desktop port of the Android
  * repository with the same public members (folders replace MediaStore; JSON files replace Room).
  *
  * Folders are watched for changes (debounced); rescans only re-read new or changed files.
  *
- * @param savedStreams saved online songs (MusicStreams.saved on Android); merged into the library.
- * @param streamLookup resolves a playlist entry's song id that isn't in the library (saved streams).
+ * Songs that were only saved from the old online catalogue (no file here) are not part of the
+ * library: likes and playlist entries that point at them stay stored (library sync still knows
+ * them) but are left out of everything shown.
  */
 class LibraryRepository(
     private val scope: CoroutineScope,
     private val metadata: MetadataRepository,
-    savedStreams: Flow<List<Song>> = flowOf(emptyList()),
-    private val streamLookup: (Long) -> Song? = { null },
     private val dataDir: File = AppPaths.dataDir,
     cacheDir: File = AppPaths.cacheDir,
     private val defaultFolders: List<File> = listOf(AppPaths.musicDir),
@@ -138,23 +136,8 @@ class LibraryRepository(
     val rawSongs: StateFlow<List<Song>> = _raw.asStateFlow()
     private val _rawBooks = MutableStateFlow<List<Song>>(emptyList())
 
-    val library: StateFlow<Library> = combine(_raw, metadata.overrides, metadata.artVersions, savedStreams) { raw, o, _, saved ->
-        fun key(song: Song) = SearchMatch.fold(song.title) + "|" + SearchMatch.fold(song.artist)
-        val savedBySong = saved.groupBy(::key)
-        val local = raw.map { metadata.apply(it, o[it.id]) }.map { original ->
-            val names = savedBySong[key(original)].orEmpty().filter {
-                SearchMatch.sameSong(original.title, original.artist, original.durationMs, it.title, it.artist, it.durationMs) &&
-                    (original.album.isBlank() || original.album == "Unknown album" || AudioFallback.sameRelease(original.album, it.album))
-            }.mapNotNull { it.artistNames }.distinct().singleOrNull()
-            val song = if (original.artistNames == null && names != null) original.copy(artistNames = names) else original
-            if (song.album.isNotBlank() && song.album != "Unknown album") song else {
-                val matches = savedBySong[key(song)].orEmpty().filter { it.album.isNotBlank() && it.album != "Unknown album" && kotlin.math.abs(it.durationMs - song.durationMs) <= 5000 }
-                if (matches.map { it.album }.distinct().size == 1) song.copy(album = matches.first().album, albumArtist = matches.first().albumArtist, artUrl = song.artUrl ?: matches.first().artUrl) else song
-            }
-        }
-        val localBySong = local.groupBy(::key)
-        val remote = saved.filter { stream -> localBySong[key(stream)].orEmpty().none { SearchMatch.sameSong(it.title, it.artist, it.durationMs, stream.title, stream.artist, stream.durationMs) && (stream.album.isBlank() || AudioFallback.sameRelease(it.album, stream.album)) } }
-        Library.from(AlbumGrouping.merge(local + remote))
+    val library: StateFlow<Library> = combine(_raw, metadata.overrides, metadata.artVersions) { raw, o, _ ->
+        Library.from(AlbumGrouping.merge(raw.map { metadata.apply(it, o[it.id]) }))
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, Library())
 
     /** Audiobook files in the library folders (Audiobooks folders, .m4b, genre Audiobook), with corrections applied. */
@@ -247,7 +230,7 @@ class LibraryRepository(
     val playlists: StateFlow<List<Playlist>> = combine(_playlistDb, library, playlistArtRevision) { db, lib, _ ->
         val byPlaylist = db.entries.sortedWith(compareBy({ it.playlistId }, { it.position })).groupBy { it.playlistId }
         db.playlists.sortedByDescending { it.updatedAt }.map { p ->
-            val present = byPlaylist[p.id].orEmpty().mapNotNull { e -> (lib.songById[e.songId] ?: streamLookup(e.songId))?.let { e.entryId to it } }
+            val present = byPlaylist[p.id].orEmpty().mapNotNull { e -> lib.songById[e.songId]?.let { e.entryId to it } }
             val cover = playlistCover(p.id)
             Playlist(
                 id = p.id,

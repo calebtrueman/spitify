@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PeopleAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -142,7 +141,6 @@ fun LibraryScreen(onCreatePlaylist: () -> Unit) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
             Column {
                 com.localfy.app.ui.components.PageHeader("Your Library") {
-                    IconButton(onClick = { app.navigate("releases") }) { Icon(Icons.Rounded.NewReleases, "New releases") }
                     IconButton(onClick = { app.navigate(Routes.FRIENDS) }) { Icon(Icons.Rounded.PeopleAlt, "Friends") }
                     Box {
                         IconButton(onClick = { addMenu = true }) { Icon(Icons.Rounded.Add, "Add to library") }

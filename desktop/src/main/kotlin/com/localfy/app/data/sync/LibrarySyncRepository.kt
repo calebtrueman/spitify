@@ -7,10 +7,8 @@ import com.localfy.app.data.Song
 import com.localfy.app.data.db.PlayEventEntity
 import com.localfy.app.data.music.ArtistFollows
 import com.localfy.app.data.music.HttpGet
-import com.localfy.app.data.music.Monochrome
-import com.localfy.app.data.music.MusicStreams
-import com.localfy.app.data.music.OnlineArtist
-import com.localfy.app.data.music.OnlineTrack
+import com.localfy.app.data.music.FollowedArtist
+import com.localfy.app.data.social.sharedTrackOf
 import com.localfy.app.data.music.SearchMatch
 import com.localfy.app.data.podcast.KIND_AUDIOBOOK
 import com.localfy.app.data.podcast.KIND_PODCAST
@@ -98,13 +96,18 @@ data class LibrarySyncStatus(
 )
 
 /**
- * Library sync (docs/library-sync.md): keeps likes, the songs in the library (each device's files
- * show up on the others as streams), playlists, follows, hidden items,
+ * Library sync (docs/library-sync.md): keeps likes, the songs in the library, playlists, follows, hidden items,
  * podcasts, listening progress, recently played, play counts, the profile and portable settings the
  * same on every linked device. Rules and merging are core's [LibrarySync]; this class reports what
  * this computer holds, applies what other devices changed, and moves documents over the device-sync
  * relay plumbing ([SocialRepository.sendDevicePacket]). Audio never moves: each device plays its own
- * file, download or stream.
+ * files.
+ *
+ * Online songs (the retired streaming catalogue): "songs" lists this computer's own files; songs in
+ * another device's library that aren't files here are held and reported back unchanged, never added
+ * (there's nothing to stream them from) or reported missing. 1.0.26's "savedTracks" is ignored. A stream-only song in likes,
+ * playlists or history is matched to a file here when there is one, and otherwise quietly left pending
+ * instead of being listed as "couldn't find".
  *
  * [scope] is the UI scope. All [LibrarySync] work happens under one lock on background threads;
  * friends and settings are read and changed on the UI thread. Nothing happens until a device is linked.
@@ -118,20 +121,14 @@ class LibrarySyncRepository(
     private val taste: TasteRepository,
     private val profiles: com.localfy.app.data.taste.ProfileRepository,
     private val podcasts: PodcastRepository,
-    private val streams: MusicStreams,
     private val follows: ArtistFollows,
     private val settings: SyncedSettings,
     /** A playable song for a track that isn't here yet (the app passes `playlistMatches.resolve`). */
     private val resolveTrack: suspend (SharedTrack) -> Song,
     /** Lets [resolveTrack] search again for tracks it failed on (Retry). */
     private val forgetFailures: (List<SharedTrack>) -> Unit = {},
-    /** The catalogue track behind a song (streams; downloads when known), for `sourceID`. */
-    private val online: (Song) -> OnlineTrack? = streams::track,
     /** Whether this computer is playing: progress is reported at most once a minute while it is. */
     private val playing: Flow<Boolean> = flowOf(false),
-    /** The catalogue's album lookup and search, for synced streams' full details (fakes in tests). */
-    albumLookup: suspend (String) -> List<OnlineTrack> = Monochrome::album,
-    catalogueSearch: suspend (String) -> List<OnlineTrack> = Monochrome::search,
     dir: File = AppPaths.dataDir,
     private val reportDelay: Long = REPORT_DELAY,
     private val sendDelay: Long = SEND_DELAY,
@@ -152,6 +149,11 @@ class LibrarySyncRepository(
     private val trackCache = HashMap<Long, SharedTrack>()
     /** Songs matched to another device's key (a stream found by its catalogue id may be titled a little differently). */
     private val aliases = HashMap<Long, String>()
+    /**
+     * Songs in other devices' libraries with no file here ([SONGS] key → their value): held and reported
+     * back unchanged, so this computer's reports never remove them from the others. Never shown or played.
+     */
+    private val heldSongs = HashMap<String, JSONObject>()
     /** Covers taken from another device: playlist id → (file time, that device's imageHash), so they aren't re-sent as new. */
     private val coverHashes = HashMap<Long, Pair<Long, String>>()
     private var lastSync = 0L
@@ -162,10 +164,10 @@ class LibrarySyncRepository(
     private val resolvedIds = ConcurrentHashMap<String, Long>()
     private val resolving = ConcurrentHashMap.newKeySet<String>()
     private val failed = ConcurrentHashMap<String, SharedTrack>()
+    /** Catalogue (stream-only) songs from other devices with no file here: not found, but not shown as failures. */
+    private val unavailable = ConcurrentHashMap.newKeySet<String>()
     private val subscribing = ConcurrentHashMap.newKeySet<String>()
     private val matchSlots = Semaphore(4)
-    /** Looks up the album, cover and credits of streams that arrived with only a catalogue id. */
-    val details = StreamDetails(scope, register = { old, full -> keepKey(old, full); streams.register(full) }, album = albumLookup, search = catalogueSearch)
     private val outgoing = LinkedHashSet<String>()
     private var sendJob: Job? = null
     private val persistQueued = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -192,8 +194,8 @@ class LibrarySyncRepository(
         scope.launch { devices.revision.collect { devicesChanged() } }
 
         watch(combine(library.likedEntries, library.library) { _, _ -> Unit }, LIKED)
-        // Every song in the library (files, downloads, saved streams). savedTracks (1.0.26) is never reported again, only applied.
-        watch(combine(library.library, streams.saved) { _, _ -> Unit }, SONGS)
+        // Every song file in the library. savedTracks (1.0.26) is never reported again.
+        watch(library.library, SONGS)
         watch(follows.revision, FOLLOWED_ARTISTS)
         watch(combine(taste.hiddenSongs, library.library) { _, _ -> Unit }, HIDDEN_SONGS)
         watch(taste.hiddenArtists, HIDDEN_ARTISTS)
@@ -208,8 +210,6 @@ class LibrarySyncRepository(
         // Song collections wait for the first scan. An empty or unchanged library emits nothing when that
         // scan ends, so report them once it has.
         scope.launch(Dispatchers.Default) { library.scanned.first { it }; report(SONG_COLLECTIONS.toList()) }
-        // Synced streams saved before their details were looked up (or whose lookup failed last time).
-        scope.launch(Dispatchers.Default) { library.scanned.first { it }; loaded.join(); enrichExisting() }
         scope.launch(Dispatchers.Default) {
             podcasts.resume.debounce(reportDelay).conflate().collect {
                 val wait = lastProgressReport + PROGRESS_EVERY - SocialRules.now
@@ -221,7 +221,7 @@ class LibrarySyncRepository(
             playing.distinctUntilChanged().collect { isPlaying = it; if (!it) report(listOf(PROGRESS)) }
         }
         // What couldn't be applied yet: retry when the library, shows or friends' shares change, and hourly.
-        scope.launch(Dispatchers.Default) { library.library.debounce(reportDelay).collect { retry(listOf(LIKED, SONGS, SAVED_TRACKS, HIDDEN_SONGS, PLAYLISTS, HISTORY, PROGRESS)); queueRemoteStats() } }
+        scope.launch(Dispatchers.Default) { library.library.debounce(reportDelay).collect { retry(listOf(LIKED, SONGS, HIDDEN_SONGS, PLAYLISTS, HISTORY, PROGRESS)); queueRemoteStats() } }
         scope.launch(Dispatchers.Default) { podcasts.shows.debounce(reportDelay).collect { retry(listOf(PODCASTS, PROGRESS)) } }
         scope.launch(Dispatchers.Default) { social.revision.debounce(reportDelay).collect { retry(listOf(SAVED_SHARED)) } }
         scope.launch(Dispatchers.Default) { while (isActive) { delay(RETRY_EVERY); retry(null) } }
@@ -264,7 +264,7 @@ class LibrarySyncRepository(
     fun retryUnmatched() {
         val tracks = failed.values.toList()
         failed.keys.forEach { resolvedIds.remove(it.substringAfter('|')) }
-        failed.clear(); publishStatus()
+        failed.clear(); unavailable.clear(); publishStatus()
         forgetFailures(tracks)
         scope.launch(Dispatchers.Default) { delay(100); retry(null) }
     }
@@ -291,6 +291,7 @@ class LibrarySyncRepository(
         o.optJSONArray("deleted")?.let { a -> for (i in 0 until a.length()) deletedPlaylists += a.getString(i) }
         o.optJSONObject("tracks")?.let { t -> t.keys().forEach { k -> runCatching { trackCache[k.toLong()] = SharedTrack.parse(t.getJSONObject(k)) } } }
         o.optJSONObject("aliases")?.let { a -> a.keys().forEach { k -> runCatching { aliases[k.toLong()] = a.getString(k) } } }
+        o.optJSONObject("heldSongs")?.let { h -> h.keys().forEach { k -> h.optJSONObject(k)?.let { heldSongs[k] = it } } }
         o.optJSONObject("covers")?.let { c -> c.keys().forEach { k -> runCatching { val v = c.getJSONObject(k); coverHashes[k.toLong()] = v.getLong("modified") to v.getString("hash") } } }
         lastSync = o.optLong("lastSync")
         sync.trim()
@@ -303,6 +304,7 @@ class LibrarySyncRepository(
         .put("deleted", JSONArray(deletedPlaylists.toList()))
         .put("tracks", JSONObject().also { t -> trackCache.forEach { (id, track) -> t.put(id.toString(), track.json()) } })
         .put("aliases", JSONObject().also { a -> aliases.forEach { (id, key) -> a.put(id.toString(), key) } })
+        .put("heldSongs", JSONObject(heldSongs as Map<*, *>))
         .put("covers", JSONObject().also { c -> coverHashes.forEach { (id, v) -> c.put(id.toString(), JSONObject().put("modified", v.first).put("hash", v.second)) } })
         .put("lastSync", lastSync)
 
@@ -370,14 +372,14 @@ class LibrarySyncRepository(
         }
     }
 
-    private fun songOf(id: Long): Song? = library.library.value.songById[id] ?: streams.lookup(id)
+    private fun songOf(id: Long): Song? = library.library.value.songById[id]
         ?: library.localBooks.value.firstOrNull { it.id == id } ?: library.localPodcasts.value.firstOrNull { it.id == id }
 
     /** The song behind a local id as it travels (or as last seen, when it can't be read now). */
     private fun trackOf(id: Long): SharedTrack? {
         val song = songOf(id)
         if (song != null) {
-            val track = runCatching { SharedTrack.from(song, online(song)) }.getOrNull()?.takeIf { it.valid() }
+            val track = runCatching { sharedTrackOf(song) }.getOrNull()?.takeIf { it.valid() }
             if (track != null) { trackCache[id] = track; return track }
         }
         return trackCache[id]
@@ -397,14 +399,8 @@ class LibrarySyncRepository(
         return songsSnapshot(liked.map { it.songId }) { t, id -> LibrarySync.trackValue(t).put("_addedAt", at[id]) }
     }
 
-    /** The music songs in this computer's library: files, downloads and saved streams (also those hidden behind a file of the same song). */
-    private fun librarySongs(): List<Song> {
-        val songs = library.library.value.songs
-        val saved = streams.saved.value
-        if (saved.isEmpty()) return songs
-        val seen = HashSet<Long>(songs.size + saved.size)
-        return (songs + saved).filter { seen.add(it.id) }
-    }
+    /** The music songs in this computer's library: its files (downloads from before included). */
+    private fun librarySongs(): List<Song> = library.library.value.songs
 
     /** A library song's key: the other device's key when it was matched to one, else its own. */
     private fun songKey(song: Song): String = aliases[song.id] ?: LibrarySync.trackKey(song.title, song.artist)
@@ -421,9 +417,10 @@ class LibrarySyncRepository(
             if (song.isPodcast || song.isAudiobook) continue
             val key = songKey(song)
             if (key in out) continue
-            val track = runCatching { SharedTrack.from(song, online(song)) }.getOrNull()?.takeIf { it.valid() } ?: continue
+            val track = runCatching { sharedTrackOf(song) }.getOrNull()?.takeIf { it.valid() } ?: continue
             out[key] = LibrarySync.trackValue(track).put("_addedAt", song.dateAddedSec * 1000)
         }
+        heldSongs.forEach { (key, value) -> out.putIfAbsent(key, value) }
         return out
     }
 
@@ -585,7 +582,7 @@ class LibrarySyncRepository(
         if (collection.startsWith("stats:") && collection.removePrefix("stats:").let { it != me && it !in linked }) return
         val reportable = when {
             collection.startsWith("playlist:") -> PLAYLISTS
-            collection == SAVED_TRACKS -> SONGS
+            collection == SAVED_TRACKS -> null
             collection.startsWith("stats:") || collection !in ALL -> null
             else -> collection
         }
@@ -625,8 +622,6 @@ class LibrarySyncRepository(
         val hidden by lazy { keyed(taste.hiddenSongs.value) }
         /** Library songs ([SONGS]) by key. */
         val songs by lazy { HashMap<String, MutableList<Song>>().also { m -> librarySongs().forEach { m.getOrPut(songKey(it)) { ArrayList() } += it } } }
-        /** Streams to add to the saved streams, all at once when the batch is done. */
-        val toSave = LinkedHashMap<String, OnlineTrack>()
         val progress by lazy { progressKeys().entries.associate { (local, key) -> key to local } }
         private fun keyed(ids: Collection<Long>): MutableMap<String, MutableList<Long>> {
             val out = HashMap<String, MutableList<Long>>()
@@ -653,8 +648,6 @@ class LibrarySyncRepository(
             }
         }
         if (listens.isNotEmpty()) taste.importListens(listens)
-        // One save (and one library rebuild) for the whole batch, still under the lock, so the next report sees them.
-        if (batch.toSave.isNotEmpty()) streams.save(batch.toSave.values.toList())
     }
 
     private suspend fun apply(c: SyncChange, batch: Batch): Boolean {
@@ -670,7 +663,9 @@ class LibrarySyncRepository(
                 true
             }
             // savedTracks comes from 1.0.26 devices: applied as library songs.
-            SONGS, SAVED_TRACKS -> applyLibrarySong(c, batch)
+            SONGS -> applyLibrarySong(c, batch)
+            // 1.0.26's list of saved streams: there's nothing to stream them from, and it's never reported.
+            SAVED_TRACKS -> true
             HIDDEN_SONGS -> {
                 val ids = batch.hidden[c.key].orEmpty()
                 if (!c.present) { ids.forEach(taste::unhideSong); batch.hidden.remove(c.key); return true }
@@ -691,9 +686,9 @@ class LibrarySyncRepository(
                 if (!c.present) { follows.unfollow(c.key); return true }
                 if (follows.contains(c.key)) return true
                 val a = v?.optJSONObject("_artist") ?: return true
-                val artist = OnlineArtist(c.key, a.optString("name").ifBlank { return true }, a.optString("artwork").takeIf { it.isNotBlank() && it != "null" })
-                background("artist:${c.key}") { follows.followFromSync(artist); retry(listOf(FOLLOWED_ARTISTS)) }
-                false
+                val artist = FollowedArtist(c.key, a.optString("name").ifBlank { return true }, a.optString("artwork").takeIf { it.isNotBlank() && it != "null" })
+                runCatching { follows.follow(artist) }
+                true
             }
             PODCASTS -> applyPodcast(c)
             PROGRESS -> {
@@ -724,44 +719,33 @@ class LibrarySyncRepository(
     }
 
     /**
-     * A song in another device's library ([SONGS], or 1.0.26's savedTracks). Added: a file or download
-     * here with that key is enough; otherwise the stream is added to the saved streams (pending while it
-     * can't be found). Removed: only a saved stream is removed. A file is never touched, and the removal
-     * isn't marked applied, so this computer keeps reporting the song without stamping it back.
+     * A song in another device's library ([SONGS]). Nothing is added here (songs are never streamed,
+     * searched for or listed as missing): a song with a file here is simply applied; one without is
+     * held ([heldSongs]) and reported back unchanged. Removed: a file is never touched, and the removal
+     * isn't marked applied, so this computer keeps reporting its file without stamping it back;
+     * without a file, the held copy is dropped.
      */
     private fun applyLibrarySong(c: SyncChange, batch: Batch): Boolean {
-        val here = batch.songs[c.key].orEmpty()
-        if (!c.present) {
-            if (here.any { !it.isStream }) return false
-            batch.toSave.remove(c.key)
-            val tracks = here.mapNotNull(streams::track)
-            if (tracks.isNotEmpty()) streams.remove(tracks)
-            batch.songs.remove(c.key)
-            return true
-        }
-        if (here.isNotEmpty()) return true
-        val song = songFor(c) ?: return false
-        if (song.isStream) {
-            val track = streams.track(song) ?: return false
-            batch.toSave[c.key] = track
-        }
-        batch.songs[c.key] = mutableListOf(song)
+        val here = !batch.songs[c.key].isNullOrEmpty()
+        if (!c.present) { if (here) return false; heldSongs.remove(c.key); return true }
+        if (!here) c.value?.let { heldSongs[c.key] = it }
         return true
     }
 
     /**
-     * The local song for a remote song item: a song here with the same key (a file before a stream,
-     * the closest length), else the catalogue stream named by `sourceID`, else one found earlier by
-     * [resolveTrack]. Null when it has to be searched for; that happens in the background, four at a time.
+     * The local song for a remote song item: a song here with the same key (the closest length), else
+     * one found earlier by [resolveTrack]. Null when it has to be searched for; that happens in the
+     * background, four at a time. Nothing is ever streamed: a song only another device has stays pending.
      */
-    private fun songFor(c: SyncChange, key: String = c.key, search: Boolean = true, register: Boolean = true): Song? {
+    private fun songFor(c: SyncChange, key: String = c.key, search: Boolean = true): Song? {
         val track = LibrarySync.track(c.value) ?: return null
         val song = resolvedIds[key]?.let(::songOf)
-            ?: localIndex()[key]?.minWithOrNull(compareBy({ it.isStream }, { abs(it.durationMs - track.durationMs) }))
-            ?: track.sourceID?.takeIf { register }?.let { streams.register(OnlineTrack(it, track.title, track.artist, track.album, track.releaseID.orEmpty(), track.durationMs, 0, 1, track.artwork, true)) }
+            ?: localIndex()[key]?.minWithOrNull(compareBy { abs(it.durationMs - track.durationMs) })
         if (song != null) {
-            if (song.isStream) details.enrich(streams.track(song))
             if (LibrarySync.trackKey(song.title, song.artist) != key) aliases[song.id] = key
+            // Its file turned up (added to the library later): no longer missing.
+            val id = "${c.collection}|$key"
+            failed.remove(id); unavailable.remove(id)
             return song
         }
         if (search) find(c.collection, key, track)
@@ -777,34 +761,17 @@ class LibrarySyncRepository(
     /** Searches for [track] in the background; once found, [collection]'s pending items are applied again. */
     private fun find(collection: String, key: String, track: SharedTrack) {
         val id = "$collection|$key"
-        // Found before but no longer usable here (e.g. its song is gone): nothing more to find until Retry.
-        if (resolvedIds.containsKey(key)) { failed[id] = track; return }
-        if (failed.containsKey(id) || !resolving.add(id)) return
+        // Found before but gone now (the file was removed): look again.
+        if (resolvedIds.containsKey(key) && songOf(resolvedIds.getValue(key)) == null) resolvedIds.remove(key)
+        if (failed.containsKey(id) || id in unavailable || !resolving.add(id)) return
         publishStatus()
         scope.launch(Dispatchers.Default) {
             val song = try { matchSlots.withPermit { resolveTrack(track) } } catch (e: Exception) { if (e is CancellationException) throw e; null }
-            if (song == null) failed[id] = track else { resolvedIds[key] = song.id; if (song.isStream) details.enrich(streams.track(song)) }
+            // A song the other device only streamed was never a file anywhere: not worth a warning.
+            if (song != null) resolvedIds[key] = song.id else if (track.sourceID != null) unavailable += id else failed[id] = track
             resolving.remove(id)
             if (song != null) retrySoon(if (collection.startsWith("playlist:")) PLAYLISTS else collection) else publishStatus()
         }
-    }
-
-    /** Once on start: saved streams and playlist streams that are missing a cover or album. */
-    private fun enrichExisting() {
-        val playlistStreams = library.playlistDb.value.entries.asSequence().map { it.songId }.filter { it < 0 }.distinct().mapNotNull(streams::lookup)
-        (streams.saved.value.asSequence() + playlistStreams).mapNotNull(streams::track).distinctBy { it.id }
-            .filter(StreamDetails::needs).forEach(details::enrich)
-    }
-
-    /**
-     * The catalogue may title or credit a song a little differently from the device that sent it. The
-     * stream keeps reporting under the key it arrived with, so its new details don't read as a
-     * different song on the other devices.
-     */
-    private suspend fun keepKey(old: OnlineTrack, full: OnlineTrack) {
-        val key = LibrarySync.trackKey(old.title, old.artist)
-        if (key == LibrarySync.trackKey(full.title, full.artist)) return
-        withState { if (aliases.putIfAbsent(MusicStreams.streamId(old.id), key) == null) persistSoon() }
     }
 
     private val retryQueued = ConcurrentHashMap.newKeySet<String>()
@@ -914,7 +881,7 @@ class LibrarySyncRepository(
         val v = c.value ?: return null
         if (c.key.startsWith(me.take(8) + ":")) return null
         val track = LibrarySync.track(v) ?: return null
-        val song = songFor(c, key = LibrarySync.trackKey(track), search = false, register = false) ?: return null
+        val song = songFor(c, key = LibrarySync.trackKey(track), search = false) ?: return null
         val skipped = v.optBoolean("skipped")
         return PlayEventEntity(songId = song.id, startedAt = v.optLong("playedAt"), listenedMs = v.optLong("listenedMs"), durationMs = v.optLong("durationMs"),
             completed = !skipped, skipped = skipped, source = TasteRepository.SYNC_SOURCE + c.key)
@@ -929,7 +896,7 @@ class LibrarySyncRepository(
             val stats = withState {
                 statsQueued.set(false)
                 val index = localIndex()
-                fun songFor(key: String) = index[key]?.minWithOrNull(compareBy { it.isStream })
+                fun songFor(key: String) = index[key]?.firstOrNull()
                 val plays = HashMap<Long, PlayStat>()
                 val counted = HashSet<String>()
                 for (name in sync.collections()) {
@@ -1030,7 +997,7 @@ class LibrarySyncRepository(
         private val SONG_COLLECTIONS = listOf(LIKED, SONGS, HIDDEN_SONGS, PLAYLISTS, HISTORY, STATS)
         private val UI_COLLECTIONS = setOf(FRIENDS, SAVED_SHARED, SETTINGS)
         /** Remote collections whose songs are matched to this library. */
-        private val SONG_MATCHED = setOf(LIKED, SONGS, SAVED_TRACKS, HIDDEN_SONGS, HISTORY)
+        private val SONG_MATCHED = setOf(LIKED, SONGS, HIDDEN_SONGS, HISTORY)
 
         fun imageHash(image: String) = SocialRules.hash(image.toByteArray()).take(16)
 

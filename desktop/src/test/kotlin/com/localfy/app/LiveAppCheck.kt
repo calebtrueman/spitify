@@ -3,7 +3,6 @@ package com.localfy.app
 import com.localfy.app.data.TestAudio
 import com.localfy.app.data.file
 import com.localfy.app.data.music.FlacConversion
-import com.localfy.app.data.music.Monochrome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -17,11 +16,11 @@ import java.io.File
 
 /**
  * The whole desktop container end to end: scan a library, play local AAC and FLAC through the
- * real FFmpeg engine and speakers, stream an online song, then convert the FLAC to AAC.
+ * real FFmpeg engine and speakers, then convert the FLAC to AAC.
  * Runs only with SPITIFY_LIVE_APP=1, on its own: ./gradlew :desktop:test --tests '*LiveAppCheck*'
  */
 class LiveAppCheck {
-    @Test fun scanPlayStreamConvert() = runBlocking {
+    @Test fun scanPlayConvert() = runBlocking {
         assumeTrue(System.getenv("SPITIFY_LIVE_APP") == "1")
         val root = TestAudio.tempDir("spitify-app")
         val music = File(root, "Music/Neon Harbor/Midnight Static").apply { mkdirs() }
@@ -46,12 +45,6 @@ class LiveAppCheck {
             assertEquals(song.id, app.player.state.value.currentId)
         }
 
-        val track = Monochrome.search("daft punk one more time").first { it.playable }
-        val streamed = app.musicStreams.register(track)
-        val started = System.currentTimeMillis()
-        withContext(Dispatchers.Main) { app.player.playSongs(listOf(streamed), source = "check") }
-        withTimeout(30_000) { while (app.player.positionMs.value < 1_500 || app.player.state.value.currentId != streamed.id) delay(50) }
-        println("APP stream '${track.title}': audible after ${System.currentTimeMillis() - started - 1_500} ms")
         withContext(Dispatchers.Main) { app.player.setPlaying(false) }
 
         val flac = app.flacConversion.candidates().single()

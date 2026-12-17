@@ -119,7 +119,7 @@ class MediaSessionController(
                     val info = song?.let {
                         NowPlaying(
                             it.id, it.title, it.artist, it.album, st.durationMs, pos, st.isPlaying, st.speed,
-                            artworkPath(it), canGoNext = st.currentIndex < st.queue.lastIndex, canGoPrevious = st.hasMedia,
+                            artworkPath(it), canGoNext = QueueRules.nextIndex(st.queue.size, st.currentIndex, st.repeatMode) != null, canGoPrevious = st.hasMedia,
                         )
                     }
                     val prev = last
