@@ -43,11 +43,8 @@ final class AppModel {
     let shows = ShowsStore()
     let lyrics = LyricsService()
     let player = Player()
-    let musicDownloads = MusicDownloads.shared
     let flacConversion = FlacConversion()
-    let musicStreams = MusicStreams.shared
     let social = SocialStore()
-    let artistFollows = ArtistFollows()
     let rooms = ListeningRooms()
     let devices = DeviceSyncStore()
     let librarySync = LibrarySyncStore()
@@ -86,7 +83,6 @@ final class AppModel {
     static var photoURL: URL { Store.directory.appendingPathComponent("profile.jpg") }
 
     init() {
-        musicStreams.onChanged = { [weak self] in self?.library.rebuild() }
         player.onPlaybackChanged = { [weak self] in self?.scheduleWidgets() }
         player.radio = { [weak self] in self?.songRadio($0) ?? [] }
         library.onWidgetDataChanged = { [weak self] in self?.scheduleWidgets() }
@@ -94,7 +90,6 @@ final class AppModel {
         player.shows = shows
         library.onScanCompleted = { [weak self] in Task { await self?.backgroundFixes() } }
         library.onTasteInputChanged = { [weak self] in self?.scheduleMixes() }
-        musicDownloads.onImported = { [weak self] in await self?.importDownloadedMusic() }
         syncHost = AppLibrarySyncHost(app: self)
         syncHost.onResolved = { [weak self] in self?.librarySync.retry() }
         library.onRecorded = { [weak self] listen in guard let self else { return }; self.syncHost.recorded(listen, me: self.social.publicKey) }
@@ -110,9 +105,7 @@ final class AppModel {
         await library.scan()
         // Spotify imports saved as shared playlists by older versions become library playlists.
         Task { await SpotifyImport.shared.migrate(app: self) }
-        syncHost.checkExistingStreams()
-        musicDownloads.start()
-        await importDownloadedMusic(rescan: false)
+        Self.removeOnlineMusicLeftovers()
         player.restore { [weak self] id in self?.lookup(id) }
         devices.foreground()
         scheduleWidgets()
@@ -122,19 +115,11 @@ final class AppModel {
         Task { while true { try? await Task.sleep(for: .seconds(1800)); scheduleMixes() } }
     }
 
-    private func importDownloadedMusic(rescan: Bool = true) async {
-        if rescan {
-            while library.scanning { try? await Task.sleep(for: .milliseconds(100)) }
-            await library.scan()
-        }
-        for job in musicDownloads.jobs where job.state == .complete {
-            guard let song = library.rawSongs.first(where: { $0.location == job.relativePath }), library.overrides[song.id] == nil else { continue }
-            // The source may reuse a recording tagged with a different release. Keep the chosen album.
-            let track = job.track
-            library.saveOverride(MetadataOverride(title: track.title, artist: track.artist,
-                album: track.album.isEmpty ? nil : track.album, albumArtist: track.albumArtist ?? track.primaryArtist, track: track.trackNumber > 0 ? track.trackNumber : nil,
-                disc: track.discNumber, source: "online"), for: [song])
-        }
+    /// The online catalogue's listening cache and unfinished downloads. Finished downloads are ordinary
+    /// files in Music/ and stay; the saved catalogue lists are left as they were, unused.
+    private static func removeOnlineMusicLeftovers() {
+        let leftovers = [FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Listening", isDirectory: true), Store.directory.appendingPathComponent("MusicIncoming", isDirectory: true)]
+        Task.detached(priority: .background) { for url in leftovers { try? FileManager.default.removeItem(at: url) } }
     }
 
     func scheduleWidgets() {
@@ -147,7 +132,7 @@ final class AppModel {
     }
 
     func lookup(_ id: String) -> Song? {
-        library.library.songById[id] ?? library.books.first { $0.id == id } ?? shows.allEpisodeSongs[id] ?? musicStreams.lookup(id)
+        library.library.songById[id] ?? library.books.first { $0.id == id } ?? shows.allEpisodeSongs[id]
     }
 
     // MARK: Recommendations

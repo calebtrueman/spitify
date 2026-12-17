@@ -81,8 +81,6 @@ final class Player {
     private var sinceSave = 0.0
     private var fading = false
     private var failedSongIDs: Set<String> = []
-    private var continuationTask: Task<Void, Never>?
-    private var continuationSeed: String?
     private var autoplayCleared = false
     private var handlingRouteChange = false
     private var resumeAfterInterruption = false
@@ -95,8 +93,6 @@ final class Player {
     /// The queue state a refill last came back empty for, so it isn't recomputed on every tick.
     private var emptyRefillKey: String?
     private var lastPublished: (id: String?, playing: Bool)?
-    private var localCopies: [String: URL?] = [:]
-    private var localCopiesRevision = -1
     weak var library: LibraryStore?
     weak var shows: ShowsStore?
 
@@ -126,7 +122,7 @@ final class Player {
         let usable = songs.filter(\.playable)
         guard !usable.isEmpty else { flash("This format isn't supported on iPhone"); return }
         queueVersion = UUID()
-        continuationTask?.cancel(); continuationSeed = nil; autoplayCleared = false; failedSongIDs = []
+        autoplayCleared = false; failedSongIDs = []
         automaticQueueIndices = []
         let wanted = songs.indices.contains(start) ? songs[start] : usable[0]
         let startIdx = usable.firstIndex(of: wanted) ?? 0
@@ -290,7 +286,7 @@ final class Player {
     }
     func clearUpNext() {
         queueVersion = UUID()
-        continuationTask?.cancel(); autoplayCleared = true
+        autoplayCleared = true
         automaticQueueIndices = automaticQueueIndices.filter { $0 <= index }
         if index + 1 < queue.count { queue.removeSubrange((index + 1)...) }
         manualQueueIndices = manualQueueIndices.filter { $0 <= index }
@@ -368,18 +364,6 @@ final class Player {
     // MARK: - Core
 
     private func url(for s: Song) -> URL? {
-        if let track = MusicStreams.shared.track(s) {
-            // Matching walks the whole library and also runs near every track end for crossfade; remember it.
-            let revision = library?.libraryRevision ?? 0
-            if revision != localCopiesRevision { localCopies = [:]; localCopiesRevision = revision }
-            let local: URL?
-            if let cached = localCopies[track.id] { local = cached }
-            else {
-                local = library?.rawSongs.first(where: { SearchMatch.sameSong($0, track) && AudioFallback.sameRelease($0.album, track.album) }).flatMap { library?.fileURL($0) }
-                localCopies[track.id] = .some(local)
-            }
-            if let local { return local }
-        }
         if s.kind == .remote { return URL(string: s.location) }
         return library?.fileURL(s)
     }
@@ -443,7 +427,6 @@ final class Player {
     }
 
     private func removeAutomaticSongs() {
-        continuationTask?.cancel(); continuationSeed = nil
         for i in automaticQueueIndices.filter({ $0 > index }).sorted(by: >) { remove(at: i) }
     }
 
@@ -466,25 +449,6 @@ final class Player {
             hiddenArtists: hiddenArtists, failed: failedSongIDs, count: 5 - upNext.count)
         emptyRefillKey = picks.isEmpty ? refillKey : nil
         appendAutomatic(picks)
-        // Fetch artist songs early for a streamed selection, even when the local library is empty.
-        guard MusicStreams.shared.track(song) != nil, continuationSeed != song.id else { return }
-        continuationTask?.cancel(); continuationSeed = song.id
-        let version = queueVersion
-        continuationTask = Task { [weak self] in
-            guard let tracks = try? await MonochromeClient().search(song.primaryArtist), !Task.isCancelled,
-                  let self, self.queueVersion == version, self.current?.id == song.id,
-                  self.autoplay, !self.autoplayCleared, self.repeatMode == .off else { return }
-            let candidates = tracks.filter { $0.playable }.map { MusicStreams.shared.register($0) }
-            let suggestions = PlaybackContinuation.songs(seed: song, candidates: candidates,
-                history: Array(self.queue.prefix(self.index + 1)), upcoming: self.upNext.map(\.1),
-                hiddenSongs: self.library?.hiddenSongs ?? [], hiddenArtists: self.library?.hiddenArtists ?? [],
-                failed: self.failedSongIDs, count: max(0, 8 - self.upNext.count))
-            // Replace a last-resort repeat with new music as soon as it becomes available.
-            if !suggestions.isEmpty {
-                for i in self.automaticQueueIndices.filter({ $0 > self.index && self.queue[$0].id == song.id }).sorted(by: >) { self.remove(at: i) }
-                self.appendAutomatic(suggestions)
-            }
-        }
     }
 
     private func appendAutomatic(_ songs: [Song]) {

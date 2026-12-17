@@ -21,8 +21,4 @@ enum SearchMatch {
         if a.contains(q) { return 550 }
         return 400 + words.filter { t.contains($0) }.count * 10
     }
-    static func sameSong(_ song: Song, _ track: OnlineTrack) -> Bool {
-        fold(song.title) == fold(track.title) && fold(song.artist) == fold(track.artist) &&
-            song.durationMs > 0 && track.durationMs > 0 && abs(song.durationMs - track.durationMs) <= 3_000
-    }
 }

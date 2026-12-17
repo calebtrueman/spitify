@@ -108,7 +108,7 @@ struct AddToPlaylistSheet: View {
                     Button { app.library.add(songs, to: pl.id); Haptics.success(); router.confirm("Added to \(pl.name)"); dismiss() } label: {
                         MediaRowContent(inset: 0) {
                             Group { if let key = app.library.playlistArtworkKey(pl.id) { ArtworkView(key: key, remote: nil, cornerRadius: 4) } else { ArtworkView(app.library.songs(of: pl).first, cornerRadius: 4) } }.frame(width: MediaLayout.rowArt, height: MediaLayout.rowArt)
-                        } detail: { MediaRowText(title: pl.name, subtitle: songCount(pl.songIds.count)) } trailing: { EmptyView() }
+                        } detail: { MediaRowText(title: pl.name, subtitle: songCount(app.library.entries(of: pl).count)) } trailing: { EmptyView() }
                     }
                 }
             }

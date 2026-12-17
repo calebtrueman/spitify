@@ -254,20 +254,51 @@ final class LibrarySyncTests: XCTestCase {
         XCTAssertTrue(phone.present(LibrarySync.history).isEmpty)
     }
 
-    /// Outgoing song values: keyed by what the song is, with the catalogue id for streams and downloads.
+    /// Outgoing song values: keyed by what the song is. This device no longer sends catalogue ids.
     @MainActor func testSongsAndListensFromThisDevice() throws {
-        let stream = OnlineTrack(id: "123", title: "Song (feat. Guest)", artist: "Band, Guest", album: "LP", releaseID: "9", durationMs: 200_000, trackNumber: 1, discNumber: 1, artwork: "https://x.example/a.jpg", playable: true)
-        let shared = try XCTUnwrap(AppLibrarySyncHost.shared(MusicStreams.song(stream), streams: ["123": stream], downloads: [:]))
-        XCTAssertEqual(shared.id, "song|band"); XCTAssertEqual(shared.sourceID, "123"); XCTAssertEqual(shared.releaseID, "9")
-        var file = MusicStreams.song(stream); file.id = "f1"; file.kind = .file; file.location = "Music/Monochrome/x/123.flac"; file.artURL = nil
-        XCTAssertEqual(AppLibrarySyncHost.shared(file, streams: [:], downloads: [file.location: "123"])?.sourceID, "123", "a download keeps its catalogue id")
-        file.location = "Music/mine.mp3"
-        XCTAssertNil(AppLibrarySyncHost.shared(file, streams: [:], downloads: [:])?.sourceID)
+        let file = Song(id: "f1", title: "Song (feat. Guest)", artist: "Band, Guest", album: "LP", albumArtist: "Band", durationMs: 200_000, track: 1, disc: 1, year: 0,
+                        location: "Music/Monochrome/x/123.flac", kind: .file, dateAdded: Date(), sizeBytes: 1, fileExtension: "flac", artURL: "https://x.example/a.jpg")
+        let shared = try XCTUnwrap(AppLibrarySyncHost.shared(file))
+        XCTAssertEqual(shared.id, "song|band"); XCTAssertNil(shared.sourceID, "an old download is an ordinary file"); XCTAssertNil(shared.releaseID)
+        XCTAssertEqual(shared.artwork, "https://x.example/a.jpg")
         let listen = Listen(songId: "f1", at: Date(timeIntervalSince1970: 1_759_000_000), listenedMs: 30_000, durationMs: 200_000, completed: false, skipped: true)
         let (key, value) = AppLibrarySyncHost.historyItem(listen, track: shared, me: a)
         XCTAssertEqual(key, "aaaaaaaa:1759000000000:song|band")
         XCTAssertEqual(value["playedAt"], .int(1_759_000_000_000)); XCTAssertEqual(value["skipped"], .bool(true)); XCTAssertEqual(value["listenedMs"], .int(30_000))
         XCTAssertEqual(LibrarySync.track(value)?.id, "song|band")
+    }
+
+    /// Older devices still send songs and artists from the retired online catalogue. They aren't shown or
+    /// reported missing here, and they're reported back unchanged, so nothing is removed on those devices.
+    @MainActor func testCatalogueItemsFromOlderDevicesAreIgnoredButKept() async throws {
+        let app = AppModel()
+        let host = try XCTUnwrap(app.syncHost)
+        let engine = device(a), context = SyncContext(me: a, engine: engine)
+        var stream = SharedTrack(title: "Only online " + UUID().uuidString, artist: "Band", durationMs: 200_000, sourceID: "123", releaseID: "9")
+        stream.id = LibrarySync.trackKey(stream)
+        var likedValue = LibrarySync.trackValue(stream); likedValue["_addedAt"] = .int(5)
+        let liked = SyncChange(collection: LibrarySync.liked, key: stream.id, present: true, value: likedValue)
+        let saved = SyncChange(collection: LibrarySync.savedTracks, key: stream.id, present: true, value: LibrarySync.trackValue(stream))
+        let artist = SyncChange(collection: LibrarySync.followedArtists, key: "77", present: true, value: ["_artist": .object(["id": .string("77"), "name": .string("Band")])])
+        var listenValue = LibrarySync.trackValue(stream); listenValue["playedAt"] = .int(1_759_000_000_000)
+        let listen = SyncChange(collection: LibrarySync.history, key: "bbbbbbbb:1759000000000:" + stream.id, present: true, value: listenValue)
+        let likedBefore = app.library.liked, listensBefore = app.library.listens.count
+
+        let done = await host.apply([liked, saved, artist, listen], context: context)
+        XCTAssertEqual(Set(done), [liked, saved, artist, listen], "nothing stays waiting to sync")
+        XCTAssertTrue(host.unmatched.isEmpty, "no “Couldn't find on this device” for catalogue songs")
+        XCTAssertEqual(app.library.liked, likedBefore)
+        XCTAssertEqual(app.library.listens.count, listensBefore)
+        XCTAssertNil(app.lookup("stream:123"))
+
+        let capture = host.capture([LibrarySync.liked, LibrarySync.savedTracks, LibrarySync.followedArtists], context: context)()
+        XCTAssertEqual(capture.collections[LibrarySync.liked]?[stream.id], likedValue, "held and reported back as received")
+        XCTAssertNil(capture.collections[LibrarySync.savedTracks])
+        XCTAssertNil(capture.collections[LibrarySync.followedArtists])
+
+        // Unliked on the other device: no longer held.
+        _ = await host.apply([SyncChange(collection: LibrarySync.liked, key: stream.id, present: false, value: nil)], context: context)
+        XCTAssertNil(host.capture([LibrarySync.liked], context: context)().collections[LibrarySync.liked]?[stream.id])
     }
 
     func testProgressKeysFollowTheSharedConvention() {

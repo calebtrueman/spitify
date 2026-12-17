@@ -16,7 +16,6 @@ struct CollectionView<Extra: View>: View {
     var removeLabel: String? = nil
     var onRemove: ((Int) -> Void)? = nil
     var toolbarExtra: AnyView? = nil
-    var catalogTracks: [OnlineTrack]? = nil
     var remoteArt: String? = nil
     var customArtKey: String? = nil
     @ViewBuilder var extra: () -> Extra
@@ -25,8 +24,8 @@ struct CollectionView<Extra: View>: View {
     @Environment(Router.self) private var router
     var body: some View {
         let isThis = app.player.source == title
-        let count = catalogTracks?.count ?? songs.count
-        let length = catalogTracks?.reduce(Int64(0)) { $0 + $1.durationMs } ?? songs.reduce(Int64(0)) { $0 + $1.durationMs }
+        let count = songs.count
+        let length = songs.reduce(Int64(0)) { $0 + $1.durationMs }
         CollectionLayout(title: title, subtitle: subtitle, metadata: "\(kind) • \(songCount(count)), \(length.formattedLong)",
                          artKey: customArtKey ?? (kind == "Artist" ? ArtistChoices.key(title) : art?.albumKey ?? remoteArt ?? "none"), remoteArt: art?.artURL ?? remoteArt) {
             if let customArtKey { ArtworkView(key: customArtKey, remote: nil, cornerRadius: 8) }
@@ -48,8 +47,6 @@ struct CollectionView<Extra: View>: View {
                     }
                 }
                 IconControl(title: "Add to queue", symbol: "text.badge.plus") { app.player.addToQueue(songs) }.disabled(songs.isEmpty)
-                // Download every streamed song here (or confirm they're all offline already).
-                if catalogTracks == nil, !songs.isEmpty { DownloadAllButton(songs: songs) }
             }
         } content: {
             if let mix, mix.why != nil || mix.refresh != nil {
@@ -57,20 +54,12 @@ struct CollectionView<Extra: View>: View {
                     .padding(.horizontal, MediaLayout.inset).padding(.bottom, 8)
             }
             extra()
-            if songs.isEmpty && catalogTracks == nil { EmptyState(title: "Nothing here yet", message: "Add songs from any song's ••• menu.") }
+            if songs.isEmpty { EmptyState(title: "Nothing here yet", message: "Add songs from any song's ••• menu.") }
             LazyVStack(spacing: 0) {
-                if let catalogTracks {
-                    ForEach(Array(catalogTracks.enumerated()), id: \.element.id) { i, track in
-                        OnlineTrackRow(track: track, trackNumber: trackNumbers ? (track.trackNumber > 0 ? track.trackNumber : i + 1) : nil, onPlay: { song in
-                            app.player.play(songs, from: songs.firstIndex(where: { $0.id == song.id }) ?? 0, shuffle: false, source: title)
-                        })
-                    }
-                } else {
-                    ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-                        SongRow(song: song, trackNumber: trackNumbers ? (song.track > 0 ? song.track : i + 1) : nil, subtitle: songSubtitle?(song),
-                                onTap: { app.player.play(songs, from: i, shuffle: false, source: title) },
-                                removeLabel: removeLabel, onRemove: onRemove.map { action in { action(i) } })
-                    }
+                ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
+                    SongRow(song: song, trackNumber: trackNumbers ? (song.track > 0 ? song.track : i + 1) : nil, subtitle: songSubtitle?(song),
+                            onTap: { app.player.play(songs, from: i, shuffle: false, source: title) },
+                            removeLabel: removeLabel, onRemove: onRemove.map { action in { action(i) } })
                 }
             }
         }
@@ -79,9 +68,9 @@ struct CollectionView<Extra: View>: View {
 
 extension CollectionView where Extra == EmptyView {
     init(title: String, kind: String, subtitle: String, art: Song?, songs: [Song], trackNumbers: Bool = false, hero: Bool = false, mix: Mix? = nil,
-         songSubtitle: ((Song) -> String)? = nil, removeLabel: String? = nil, onRemove: ((Int) -> Void)? = nil, toolbarExtra: AnyView? = nil, catalogTracks: [OnlineTrack]? = nil, remoteArt: String? = nil, customArtKey: String? = nil) {
+         songSubtitle: ((Song) -> String)? = nil, removeLabel: String? = nil, onRemove: ((Int) -> Void)? = nil, toolbarExtra: AnyView? = nil, remoteArt: String? = nil, customArtKey: String? = nil) {
         self.init(title: title, kind: kind, subtitle: subtitle, art: art, songs: songs, trackNumbers: trackNumbers, hero: hero, mix: mix, songSubtitle: songSubtitle,
-                  removeLabel: removeLabel, onRemove: onRemove, toolbarExtra: toolbarExtra, catalogTracks: catalogTracks, remoteArt: remoteArt, customArtKey: customArtKey, extra: { EmptyView() })
+                  removeLabel: removeLabel, onRemove: onRemove, toolbarExtra: toolbarExtra, remoteArt: remoteArt, customArtKey: customArtKey, extra: { EmptyView() })
     }
 }
 
@@ -114,7 +103,6 @@ struct ArtistView: View {
                            songSubtitle: { s in (counts[s.id] ?? 0) > 0 ? "\(counts[s.id]!) plays • \(s.album)" : s.album },
                            toolbarExtra: AnyView(Button { app.player.play(app.artistRadio(a.name).isEmpty ? a.songs : app.artistRadio(a.name), shuffle: false, source: "\(a.name) Radio") } label: {
                                IconControlLabel(symbol: "dot.radiowaves.left.and.right") })) {
-                Button("View online artist") { router.go(.onlineArtistName(a.name)) }.padding(.horizontal, 20)
                 if !a.albums.isEmpty {
                     TileShelf(title: "Saved albums", tiles: a.albums.map { al in Tile(id: al.id, title: al.title, subtitle: al.year > 0 ? String(al.year) : "Album", song: al.cover) { router.go(.album(al.id)) } })
                     SectionHeader(title: "Popular in your library")

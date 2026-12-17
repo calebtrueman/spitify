@@ -126,47 +126,18 @@ final class PlaybackPolishTests: XCTestCase {
     }
 
     func testAudioHeaderDistinguishesAACFromMP3AndRejectsNoise() {
-        XCTAssertEqual(MusicResourceLoader.audioType(Data([0xff, 0xf1, 0x50, 0x80, 0, 0, 0, 0, 0, 0, 0, 0])), UTType(filenameExtension: "aac")?.identifier)
-        XCTAssertEqual(MusicResourceLoader.audioType(Data([0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0, 0, 0, 0, 0])), UTType.mp3.identifier)
-        XCTAssertEqual(MusicResourceLoader.audioType(Data("RIFF1234WAVE".utf8)), UTType.wav.identifier)
-        XCTAssertNil(MusicResourceLoader.audioType(Data(repeating: 0xff, count: 12)))
-        XCTAssertNil(MusicResourceLoader.audioType(Data("<html>Error</html>".utf8)))
+        XCTAssertEqual(AudioFormat.audioType(Data([0xff, 0xf1, 0x50, 0x80, 0, 0, 0, 0, 0, 0, 0, 0])), UTType(filenameExtension: "aac")?.identifier)
+        XCTAssertEqual(AudioFormat.audioType(Data([0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0, 0, 0, 0, 0])), UTType.mp3.identifier)
+        XCTAssertEqual(AudioFormat.audioType(Data("RIFF1234WAVE".utf8)), UTType.wav.identifier)
+        XCTAssertNil(AudioFormat.audioType(Data(repeating: 0xff, count: 12)))
+        XCTAssertNil(AudioFormat.audioType(Data("<html>Error</html>".utf8)))
     }
 
-    @MainActor func testMislabeledOpusDownloadKeepsRecordingAndSavesRealExtension() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "ogg"))
-        let staged = root.appendingPathComponent("download.flac")
-        try FileManager.default.copyItem(at: fixture, to: staged)
-        let track = OnlineTrack(id: "opus-fixture", title: "A quiet test tone", artist: "Spitify tests", album: "Decoded bytes", releaseID: "fixture", durationMs: 2000, trackNumber: 1, discNumber: 1, artwork: nil, playable: true, audioExtension: "flac")
-        let job = MusicDownload(track: track, attempt: "opus-attempt", state: .downloading, relativePath: "tone.flac")
-        try JSONEncoder().encode([job]).write(to: root.appendingPathComponent("music-downloads.json"))
-        let downloads = MusicDownloads(root: root, stateDirectory: root, configuration: .ephemeral, alternate: { _ in XCTFail("Valid bytes must not trigger a different recording"); return nil })
-        await downloads.received(attempt: job.attempt, file: staged)
-        let saved = try XCTUnwrap(downloads.jobs.first)
-        XCTAssertEqual(saved.state, .complete, saved.error ?? saved.lastFailure ?? "")
-        XCTAssertEqual(saved.track.id, track.id)
-        XCTAssertEqual(saved.track.audioExtension, "opus")
-        XCTAssertEqual(saved.relativePath, "tone.opus")
-        XCTAssertTrue(saved.quality?.hasPrefix("Opus") == true)
-        let reader = try AVAudioFile(forReading: root.appendingPathComponent(saved.relativePath))
-        XCTAssertEqual(reader.fileFormat.streamDescription.pointee.mFormatID, kAudioFormatOpus)
-    }
-
-    func testPartialResponsesKeepTheWholeLengthAndRejectBrokenRanges() {
-        XCTAssertEqual(MusicResourceLoader.contentRange("bytes 0-65535/900000")?.total, 900000)
-        XCTAssertEqual(MusicResourceLoader.contentRange("bytes 65536-90000/900000")?.start, 65536)
-        XCTAssertNil(MusicResourceLoader.contentRange("bytes 10-1/900000"))
-        XCTAssertNil(MusicResourceLoader.contentRange("bytes 0-100/100"))
-        XCTAssertNil(MusicResourceLoader.contentRange("bytes */100"))
-    }
-
-    @MainActor func testOpusBytesDecodeWithWrongExtensionAndStreamLevelingKeepsPlaying() async throws {
+    @MainActor func testMislabeledOpusFileDecodesAndStreamLevelingKeepsPlaying() async throws {
         let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "ogg"))
         let bytes = try Data(contentsOf: fixture)
-        XCTAssertEqual(MusicResourceLoader.audioType(bytes), "org.xiph.ogg-audio")
+        XCTAssertEqual(AudioFormat.audioType(bytes), "org.xiph.ogg-audio")
+        XCTAssertEqual(AudioFormat.audioExtension(bytes), "opus", "the library scan records the real format of a mislabeled file")
         let mislabeled = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
         try bytes.write(to: mislabeled); defer { try? FileManager.default.removeItem(at: mislabeled) }
         let file = try AVAudioFile(forReading: mislabeled)
@@ -191,7 +162,7 @@ final class PlaybackPolishTests: XCTestCase {
     }
 
     func testSiriMediaTypesAndSearchNamesAreExposed() {
-        XCTAssertEqual(SiriMediaHandler.type("song:stream:123"), .song)
+        XCTAssertEqual(SiriMediaHandler.type("song:abc123"), .song)
         XCTAssertEqual(SiriMediaHandler.type("album:123"), .album)
         XCTAssertEqual(SiriMediaHandler.type("book:123"), .audioBook)
         let search = INMediaSearch(mediaType: .song, sortOrder: .unknown, mediaName: "Video Killed the Radio Star", artistName: "The Buggles", albumName: nil, genreNames: nil, moodNames: nil, releaseDate: nil, reference: .unknown, mediaIdentifier: nil)

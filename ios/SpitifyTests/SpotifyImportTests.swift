@@ -3,9 +3,10 @@ import UIKit
 @testable import Spitify
 
 @MainActor final class SpotifyImportTests: XCTestCase {
-    private func stream(_ n: Int, _ title: String) -> Song {
-        MusicStreams.song(OnlineTrack(id: "77\(n)", title: title, artist: "Import Artist", album: "Album", releaseID: "", durationMs: 1000,
-                                      trackNumber: 1, discNumber: 1, artwork: nil, playable: true))
+    /// A song in the library (imports only ever use songs you have).
+    private func local(_ n: Int, _ title: String) -> Song {
+        Song(id: "file:Import/77\(n).flac", title: title, artist: "Import Artist", album: "Album", albumArtist: "Import Artist", durationMs: 1000, track: 1, disc: 1,
+             year: 0, genre: nil, location: "Import/77\(n).flac", kind: .file, dateAdded: Date(), sizeBytes: 1, fileExtension: "flac")
     }
 
     private func cover() -> Data {
@@ -28,7 +29,7 @@ import UIKit
             let n = Int(track.title.dropFirst(5))!
             try await Task.sleep(for: .milliseconds(5 * (12 - n)))
             if missing.contains(track.title) { throw MusicSourceError.message("Not found") }
-            return self.stream(n, track.title)
+            return self.local(n, track.title)
         }
         let firstResult = await importer.run(playlist, library: app.library, cover: { _ in self.cover() }, resolve: resolve)
         let first = try XCTUnwrap(firstResult)
@@ -39,7 +40,7 @@ import UIKit
         let created = try XCTUnwrap(app.library.playlists.first { $0.id == first.playlistID })
         XCTAssertEqual(created.name, "Driving test")
         XCTAssertEqual(created.description, "Road songs")
-        XCTAssertEqual(created.songIds, titles.enumerated().filter { !missing.contains($0.element) }.map { "stream:77\($0.offset)" })
+        XCTAssertEqual(created.songIds, titles.enumerated().filter { !missing.contains($0.element) }.map { "file:Import/77\($0.offset).flac" })
         XCTAssertNotNil(app.library.playlistArtworkKey(first.playlistID))
         let job = try XCTUnwrap(importer.jobs[SpotifyImport.sourceKey(playlist)])
         XCTAssertTrue(job.finished); XCTAssertEqual(job.unmatched, 2); XCTAssertEqual(job.playlistID, first.playlistID)
@@ -56,7 +57,7 @@ import UIKit
         XCTAssertEqual(app.library.playlists.count, count)
         let updated = try XCTUnwrap(app.library.playlists.first { $0.id == first.playlistID })
         XCTAssertEqual(updated.name, "Driving test 2")
-        XCTAssertEqual(updated.songIds, ["stream:7711", "stream:7710", "stream:779"])
+        XCTAssertEqual(updated.songIds, ["file:Import/7711.flac", "file:Import/7710.flac", "file:Import/779.flac"])
     }
 
     func testOlderSpotifyImportsBecomeLibraryPlaylistsOnce() async throws {
@@ -91,14 +92,14 @@ import UIKit
 
         await importer.migrate(app: app, cover: { _ in self.cover() }, resolve: { track in
             if track.title == "Song 2" { throw MusicSourceError.message("Not found") }
-            return self.stream(Int(track.title.dropFirst(5))!, track.title)
+            return self.local(Int(track.title.dropFirst(5))!, track.title)
         })
         XCTAssertTrue(importer.migrated)
         XCTAssertNil(app.social.state.playlists[old.key])
         XCTAssertNotNil(app.social.state.playlists[shared.key])
         XCTAssertNotNil(app.social.state.playlists[other.key])
         let converted = try XCTUnwrap(app.library.playlists.first { $0.name == name })
-        XCTAssertEqual(converted.songIds, ["stream:770", "stream:771", "stream:773", "stream:774"])
+        XCTAssertEqual(converted.songIds, ["file:Import/770.flac", "file:Import/771.flac", "file:Import/773.flac", "file:Import/774.flac"])
         XCTAssertNotNil(app.library.playlistArtworkKey(converted.id))
         XCTAssertEqual(importer.playlistID(for: old, library: app.library), converted.id)
 
@@ -107,115 +108,5 @@ import UIKit
         await importer.migrate(app: app, cover: { _ in nil }, resolve: { _ in XCTFail("migrated again"); throw MusicSourceError.message("") })
         XCTAssertNotNil(app.social.state.playlists[old.key])
         XCTAssertEqual(app.library.playlists.filter { $0.name == name }.count, 1)
-    }
-
-    // MARK: Full details for synced streams
-
-    private func sparse(_ id: String, release: String = "") -> OnlineTrack {
-        OnlineTrack(id: id, title: "Synced " + id, artist: "Sync Band", album: "", releaseID: release, durationMs: 200_000,
-                    trackNumber: 0, discNumber: 1, artwork: nil, playable: true)
-    }
-    private func full(_ id: String, release: String, number: Int) -> OnlineTrack {
-        OnlineTrack(id: id, title: "Synced " + id, artist: "Sync Band", album: "The Album", releaseID: release, durationMs: 200_000,
-                    trackNumber: number, discNumber: 1, artwork: "https://example.com/\(release).jpg", playable: true,
-                    albumArtist: "Sync Band", artistNames: ["Sync Band"])
-    }
-
-    func testSyncedStreamsGetTheirAlbumOnceAndFullDetailsWin() async throws {
-        let streams = MusicStreams(storageName: "testDetails-" + UUID().uuidString)
-        var albumCalls: [String] = [], searches: [String] = []
-        var clock = Date()
-        var searchFails = true
-        let details = StreamDetails(streams: streams, album: { release in
-            albumCalls.append(release)
-            try await Task.sleep(for: .milliseconds(20))
-            return [self.full("101", release: release, number: 1), self.full("102", release: release, number: 2)]
-        }, search: { query in
-            searches.append(query)
-            if searchFails { throw MusicSourceError.message("offline") }
-            return [self.full("999", release: "5", number: 3), self.full("201", release: "5", number: 4)]
-        }, now: { clock })
-        var changes = 0
-        details.onChanged = { changes += 1 }
-
-        streams.register(sparse("101", release: "55")); streams.register(sparse("102", release: "55"))
-        details.request("101"); details.request("102"); details.request("101")
-        await details.idle()
-        XCTAssertEqual(albumCalls, ["55"], "one lookup serves every song on the album")
-        let one = try XCTUnwrap(streams.tracks["101"]), two = try XCTUnwrap(streams.tracks["102"])
-        XCTAssertEqual(one.album, "The Album"); XCTAssertEqual(one.artwork, "https://example.com/55.jpg"); XCTAssertEqual(one.trackNumber, 1)
-        XCTAssertEqual(two.trackNumber, 2); XCTAssertEqual(two.albumArtist, "Sync Band")
-        XCTAssertEqual(changes, 2)
-        let song = try XCTUnwrap(streams.lookup("stream:101"))
-        XCTAssertEqual(song.album, "The Album"); XCTAssertEqual(song.artURL, "https://example.com/55.jpg")
-
-        // A sparse copy registered later (another sync, a shared playlist) doesn't undo the full details.
-        var again = sparse("101", release: ""); again.album = "Tagged album"
-        streams.register(again)
-        XCTAssertEqual(streams.tracks["101"]?.album, "The Album")
-        XCTAssertEqual(streams.tracks["101"]?.artwork, "https://example.com/55.jpg")
-        XCTAssertEqual(streams.tracks["101"]?.trackNumber, 1)
-        details.request("101")
-        await details.idle()
-        XCTAssertEqual(albumCalls.count, 1, "streams with a cover and album are skipped")
-
-        // No release: a search matched by id. A failure isn't repeated for an hour.
-        streams.register(sparse("201"))
-        details.request("201"); await details.idle()
-        XCTAssertEqual(searches, ["Synced 201 Sync Band"])
-        searchFails = false
-        details.request("201"); await details.idle()
-        XCTAssertEqual(searches.count, 1)
-        clock = clock.addingTimeInterval(3601)
-        details.request("201"); await details.idle()
-        XCTAssertEqual(searches.count, 2)
-        XCTAssertEqual(streams.tracks["201"]?.album, "The Album")
-        XCTAssertEqual(streams.tracks["201"]?.trackNumber, 4)
-    }
-
-    func testAtMostFourLookupsRunAtOnce() async {
-        let streams = MusicStreams(storageName: "testDetails-" + UUID().uuidString)
-        var running = 0, most = 0
-        let details = StreamDetails(streams: streams, album: { _ in [] }, search: { query in
-            running += 1; most = max(most, running); defer { running -= 1 }
-            try await Task.sleep(for: .milliseconds(10))
-            let id = String(query.split(separator: " ")[1])
-            return [self.full(id, release: "9", number: 1)]
-        })
-        for n in 300..<320 { streams.register(sparse(String(n))); details.request(String(n)) }
-        await details.idle()
-        XCTAssertLessThanOrEqual(most, 4)
-        XCTAssertTrue((300..<320).allSatisfy { streams.tracks[String($0)]?.album == "The Album" })
-    }
-
-    func testSyncHostLooksUpSyncedStreamsAndExistingOnesOnStart() async throws {
-        let app = AppModel()
-        var looked: [String] = []
-        let details = StreamDetails(streams: app.musicStreams, album: { release in looked.append(release); return [] }, search: { query in
-            looked.append(query)
-            let id = String(query.split(separator: " ").last!)
-            return [self.full(id, release: "7", number: 5)]
-        })
-        let host = AppLibrarySyncHost(app: app, details: details)
-        let id = "97\(Int.random(in: 1_000_000...9_999_999))"
-        var t = SharedTrack(title: "Synced", artist: id, durationMs: 180_000, sourceID: id); t.id = LibrarySync.trackKey(t)
-        addTeardownBlock { @MainActor in if let track = app.musicStreams.tracks[id], app.musicStreams.savedIDs.contains(id) { app.musicStreams.remove([track]) } }
-        let engine = LibrarySync(me: String(repeating: "c", count: 64))
-        _ = await host.apply([SyncChange(collection: LibrarySync.songs, key: t.id, present: true, value: LibrarySync.trackValue(t))],
-                             context: SyncContext(me: engine.me, engine: engine))
-        await details.idle()
-        XCTAssertEqual(looked, ["Synced " + id])
-        XCTAssertEqual(app.musicStreams.tracks[id]?.album, "The Album")
-        XCTAssertEqual(app.musicStreams.tracks[id]?.trackNumber, 5)
-
-        // On start: a saved stream still missing its cover is looked up once.
-        let other = "96\(Int.random(in: 1_000_000...9_999_999))"
-        app.musicStreams.save([OnlineTrack(id: other, title: "Older", artist: other, album: "Kept", releaseID: "", durationMs: 1000,
-                                           trackNumber: 0, discNumber: 1, artwork: nil, playable: true)])
-        addTeardownBlock { @MainActor in if let track = app.musicStreams.tracks[other] { app.musicStreams.remove([track]) } }
-        host.checkExistingStreams(); host.checkExistingStreams()
-        await details.idle()
-        XCTAssertEqual(looked.filter { $0.hasSuffix(other) }.count, 1)
-        XCTAssertEqual(app.musicStreams.tracks[other]?.artwork, "https://example.com/7.jpg")
     }
 }

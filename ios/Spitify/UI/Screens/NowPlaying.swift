@@ -859,7 +859,7 @@ struct PlaybackSettings: View {
                 HStack { Text("Crossfade").text(.titleS); Spacer(); Text(player.crossfade == 0 ? "Off" : "\(Int(player.crossfade))s").text(.label).foregroundStyle(p.accent) }
                 Slider(value: $player.crossfade, in: 0...12, step: 1)
                 Toggle("Keep albums gapless", isOn: $player.keepAlbumsGapless).text(.body)
-                Text("Crossfade applies to downloads and music files you add. Live streams, podcasts and books do not crossfade.").text(.caption).foregroundStyle(p.secondary)
+                Text("Crossfade applies to the music files you add. Podcasts and books do not crossfade.").text(.caption).foregroundStyle(p.secondary)
             }
         }
     }

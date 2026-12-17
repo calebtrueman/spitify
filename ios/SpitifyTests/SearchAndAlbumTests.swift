@@ -2,17 +2,11 @@ import XCTest
 @testable import Spitify
 
 final class SearchAndAlbumTests: XCTestCase {
-    func testBlankSavedAlbumDoesNotDuplicateDownloadedSong() {
-        let local = Song(id: "file", title: "Style", artist: "Taylor Swift", album: "1989 (Deluxe Edition)", albumArtist: "Taylor Swift", durationMs: 231000, track: 3, disc: 1, year: 2014, location: "Style.flac", kind: .file, dateAdded: Date(), sizeBytes: 100, fileExtension: "flac")
-        var blankLocal = local; blankLocal.album = ""
-        XCTAssertEqual(Library.completeAlbumDetails(blankLocal, from: [local]).album, local.album)
-        var saved = local; saved.id = "stream"; saved.kind = .remote; saved.album = ""
-        XCTAssertTrue(Library.isDownloadedCopy(local, of: saved))
-        saved.title = "Blank Space"
-        XCTAssertFalse(Library.isDownloadedCopy(local, of: saved))
-        XCTAssertEqual(Library.build([saved]).albums.first?.title, "Unknown album")
-        saved.title = local.title; saved.album = "1989 (Taylor's Version)"
-        XCTAssertFalse(Library.isDownloadedCopy(local, of: saved))
+    func testBlankAlbumIsShownAsUnknownAlbum() {
+        var song = Song(id: "file", title: "Style", artist: "Taylor Swift", album: "", albumArtist: "Taylor Swift", durationMs: 231000, track: 3, disc: 1, year: 2014, location: "Style.flac", kind: .file, dateAdded: Date(), sizeBytes: 100, fileExtension: "flac")
+        XCTAssertEqual(Library.build([song]).albums.first?.title, "Unknown album")
+        song.album = "1989"
+        XCTAssertEqual(Library.build([song]).albums.first?.title, "1989")
     }
 
     func testExactTitleWinsAndAllQueryWordsMustMatch() {
@@ -35,29 +29,16 @@ final class SearchAndAlbumTests: XCTestCase {
         XCTAssertEqual(Song.albumArtist("Tyler, The Creator"), "Tyler, The Creator")
     }
     @MainActor func testFeaturedArtistsHaveTheirOwnPagesAndRetainCredits() throws {
-        let track = try XCTUnwrap(MonochromeClient.track([
-            "trackId": "123", "title": "Tomorrow Never Came", "albumTitle": "Lust for Life",
-            "artistNames": ["Lana Del Rey", "Sean Ono Lennon"], "duration": 300000
-        ]))
-        XCTAssertEqual(track.artist, "Lana Del Rey, Sean Ono Lennon")
-        XCTAssertEqual(track.primaryArtist, "Lana Del Rey")
-        let data = try JSONEncoder().encode(track)
-        let restored = try JSONDecoder().decode(OnlineTrack.self, from: data)
-        var oldEntry = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        oldEntry.removeValue(forKey: "artistNames")
-        let legacy = try JSONDecoder().decode(OnlineTrack.self, from: JSONSerialization.data(withJSONObject: oldEntry))
-        XCTAssertNil(legacy.artistNames)
-        XCTAssertEqual(legacy.artist, track.artist)
-        let song = MusicStreams.song(restored)
+        let song = Song(id: "file:123", title: "Tomorrow Never Came", artist: "Lana Del Rey, Sean Ono Lennon", album: "Lust for Life", albumArtist: "Lana Del Rey",
+                        durationMs: 300000, track: 1, disc: 1, year: 2017, location: "Music/123.flac", kind: .file, dateAdded: Date(), sizeBytes: 100, fileExtension: "flac",
+                        artistNames: ["Lana Del Rey", "Sean Ono Lennon"])
         let library = Library.build([song])
         XCTAssertEqual(Set(library.artists.map(\.name)), ["Lana Del Rey"])
         XCTAssertNil(library.artistByName["Sean Ono Lennon"]?.ownCover)
         XCTAssertTrue(library.artistByName["Sean Ono Lennon"]?.albums.isEmpty == true)
         XCTAssertEqual(library.artistByName["Sean Ono Lennon"]?.songs.map(\.id), [song.id])
         XCTAssertEqual(library.albums.first?.artist, "Lana Del Rey")
-        XCTAssertEqual(library.songById[song.id]?.artist, track.artist)
-        var downloaded = song; downloaded.id = "download"; downloaded.kind = .file; downloaded.artistNames = nil
-        XCTAssertEqual(Library.completeAlbumDetails(downloaded, from: [song]).creditedArtists, track.artistNames)
+        XCTAssertEqual(library.songById[song.id]?.artist, song.artist)
     }
 
     func testOldFilesUseKnownArtistBoundariesWithoutBreakingBandNames() {
@@ -82,17 +63,5 @@ final class SearchAndAlbumTests: XCTestCase {
         XCTAssertEqual(ArtistCredits.names("Broadcast (UK)"), ["Broadcast (UK)"])
         XCTAssertEqual(ArtistCredits.names("Simon & Garfunkel"), ["Simon & Garfunkel"])
         XCTAssertEqual(library.songById["guest"]?.artist, "Lana Del Rey, Sean Ono Lennon")
-    }
-
-    func testAlternateAudioRejectsWrongVersionsAndUntrustedURLs() {
-        let track = OnlineTrack(id: "1", title: "High Hopes", artist: "Joji", album: "Nectar", releaseID: "2", durationMs: 183000, trackNumber: 1, discNumber: 1, artwork: nil, playable: false)
-        XCTAssertTrue(AudioFallback.matches(track, title: "Joji - High Hopes (Official Audio)", author: "Joji", durationMs: 183000))
-        XCTAssertFalse(AudioFallback.matches(track, title: "High Hopes live", author: "Joji", durationMs: 183000))
-        XCTAssertFalse(AudioFallback.matches(track, title: "High Hopes", author: "Joji", durationMs: 240000))
-        XCTAssertFalse(AudioFallback.matches(track, title: "High Hopes", author: "Other", durationMs: 183000))
-        XCTAssertTrue(AudioFallback.validAudioURL("https://rr1.googlevideo.com/videoplayback?id=test"))
-        XCTAssertFalse(AudioFallback.validAudioURL("https://rr1.googlevideo.com.attacker.test/audio"))
-        XCTAssertFalse(AudioFallback.validAudioURL("https://user@rr1.googlevideo.com/audio"))
-        XCTAssertFalse(AudioFallback.validAudioURL("http://rr1.googlevideo.com/audio"))
     }
 }

@@ -15,14 +15,10 @@ private final class FakeLibrary: LibrarySyncHost {
     /// Listens: history key → song key.
     var history: [String: String] = [:]
     var progress: [String: Progress] = [:]
-    /// The music library: files ("file:…"; downloads have a `downloads` entry) and saved streams ("stream:<id>").
+    /// The music library: this device's own files.
     var music: [Song] = []
-    /// Downloaded files: location → catalogue id.
-    @ObservationIgnored var downloads: [String: String] = [:]
-    /// Catalogue tracks this device knows (saved streams' details).
-    @ObservationIgnored var catalogue: [String: OnlineTrack] = [:]
-    /// Songs that had to be searched for (no `sourceID`).
-    @ObservationIgnored var searches = 0
+    /// Other devices' songs with no copy here: held and reported back unchanged (AppLibrarySyncHost.applySongs).
+    @ObservationIgnored var heldSongs: [String: SyncObject] = [:]
     /// Songs this device can't find.
     @ObservationIgnored var missing: Set<String> = []
     @ObservationIgnored var tracks: [String: SharedTrack] = [:]
@@ -40,15 +36,12 @@ private final class FakeLibrary: LibrarySyncHost {
         Song(id: "file:" + location, title: title, artist: "Band", album: "Album", albumArtist: "Band", durationMs: 200_000, track: 0, disc: 1, year: 0,
              genre: nil, location: location, kind: .file, dateAdded: Date(timeIntervalSince1970: 1_700_000_000), sizeBytes: 1, fileExtension: "flac")
     }
-    /// A local file (a download when it has a catalogue id); returns its song key.
-    @discardableResult func addFile(_ title: String, download: String? = nil) -> String {
-        let location = "Music/\(title).flac"
-        music.append(Self.song(title, location: location))
-        if let download { downloads[location] = download }
+    /// A local file; returns its song key.
+    @discardableResult func addFile(_ title: String) -> String {
+        music.append(Self.song(title, location: "Music/\(title).flac"))
         return LibrarySync.trackKey(title, "Band")
     }
-    var files: Set<String> { Set(music.filter { !$0.id.hasPrefix("stream:") }.map(\.title)) }
-    var streams: Set<String> { Set(music.filter { $0.id.hasPrefix("stream:") }.map(\.title)) }
+    var files: Set<String> { Set(music.map(\.title)) }
 
     func play(_ key: String, me: String, at: Int64) {
         let id = "\(me.prefix(8)):\(at):\(key)"
@@ -70,11 +63,11 @@ private final class FakeLibrary: LibrarySyncHost {
 
     func capture(_ groups: Set<String>, context: SyncContext) -> @Sendable () -> SyncCapture {
         let liked = liked, playlists = playlists, progress = progress, tracks = tracks, engine = context.engine
-        let music = music, catalogue = catalogue, downloads = downloads
+        let music = music, heldSongs = heldSongs
         return {
             var out = SyncCapture()
             if groups.contains(LibrarySync.songs) {
-                out.collections[LibrarySync.songs] = LibrarySongs.values(music, hidden: [], known: [:], streams: catalogue, downloads: downloads)
+                out.collections[LibrarySync.songs] = LibrarySongs.values(music, known: [:]).merging(heldSongs) { mine, _ in mine }
             }
             if groups.contains(LibrarySync.liked) {
                 out.collections[LibrarySync.liked] = Dictionary(liked.compactMap { k in tracks[k].map { (k, LibrarySync.trackValue($0)) } }, uniquingKeysWith: { a, _ in a })
@@ -103,35 +96,23 @@ private final class FakeLibrary: LibrarySyncHost {
 
     func apply(_ changes: [SyncChange], context: SyncContext) async -> [SyncChange] {
         var done: [SyncChange] = []
-        var music = self.music, index: [String: [Song]]?
-        defer { if music != self.music { self.music = music } }
+        var index: [String: [Song]]?
         for change in changes.sorted(by: { ($0.collection == LibrarySync.playlists ? 0 : 1) < ($1.collection == LibrarySync.playlists ? 0 : 1) }) {
             let track = LibrarySync.track(change.value)
             if let track { tracks[track.id] = track }
             switch change.collection {
             case LibrarySync.liked:
                 if change.present { guard !missing.contains(change.key) else { continue }; liked.insert(change.key) } else { liked.remove(change.key) }
-            case LibrarySync.songs, LibrarySync.savedTracks:
-                // The app's rules (AppLibrarySyncHost.applySongs), with a pretend catalogue.
-                if index == nil { index = Dictionary(grouping: music) { AppLibrarySyncHost.shared($0, streams: self.catalogue, downloads: self.downloads)?.id ?? "" } }
+            case LibrarySync.savedTracks: break // ignored, as in AppLibrarySyncHost
+            case LibrarySync.songs:
+                // The app's rules (AppLibrarySyncHost.applySongs): nothing is added; songs not here are held.
+                if index == nil { index = Dictionary(grouping: music) { AppLibrarySyncHost.shared($0)?.id ?? "" } }
                 let here = index![change.key] ?? []
                 if change.present {
-                    if here.isEmpty {
-                        guard var found = track, !missing.contains(change.key) else { continue }
-                        if found.sourceID == nil { searches += 1; found.sourceID = "9\(UInt32(truncatingIfNeeded: change.key.hashValue))" }
-                        let online = AppLibrarySyncHost.online(found)
-                        catalogue[online.id] = online
-                        var song = MusicStreams.song(online); song.dateAdded = Date()
-                        music.append(song); index![change.key, default: []].append(song)
-                    }
+                    if here.isEmpty, let value = change.value { heldSongs[change.key] = value } else { heldSongs[change.key] = nil }
                 } else {
-                    switch LibrarySongs.removal(here) {
-                    case .absent: break
-                    case .unsave(let ids):
-                        let gone = Set(ids.map { "stream:" + $0 })
-                        music.removeAll { gone.contains($0.id) }; index![change.key] = nil
-                    case .keep: continue
-                    }
+                    heldSongs[change.key] = nil
+                    if LibrarySongs.removal(here) == .keep { continue }
                 }
             case LibrarySync.history:
                 guard let track, !missing.contains(track.id) else { continue }
@@ -341,37 +322,30 @@ final class LibrarySyncStoreTests: XCTestCase {
 
     // MARK: Library songs
 
-    func testLocalSongsAppearOnTheOtherDeviceAsStreamsAndRemovalsNeverDeleteFiles() async throws {
+    func testLibrarySongsSyncWithoutAddingAnythingAndRemovalsNeverDeleteFiles() async throws {
         let phoneLib = FakeLibrary(), macLib = FakeLibrary()
-        // A plain file (the Mac has to search for it) and a download (the phone registers its stream by id).
         let phoneOnly = phoneLib.addFile("Phone only")
-        macLib.addFile("Mac only", download: "4242")
+        let macOnly = macLib.addFile("Mac only")
         phoneLib.addFile("Both"); macLib.addFile("Both")
         let (phone, mac) = await pair(phoneLib, macLib)
         await link(phone, mac)
-        try await until("libraries merged") { phoneLib.streams == ["Mac only"] && macLib.streams == ["Phone only"] }
-        XCTAssertEqual(phoneLib.music.first { $0.title == "Mac only" }?.id, "stream:4242")
-        XCTAssertEqual(phoneLib.searches, 0); XCTAssertEqual(macLib.searches, 1)
-        XCTAssertEqual(phoneLib.files, ["Phone only", "Both"]); XCTAssertEqual(macLib.files, ["Mac only", "Both"])
+        try await until("libraries merged") { phone.engine.present(LibrarySync.songs).count == 3 && mac.engine.present(LibrarySync.songs).count == 3 }
         await phone.settle(); await mac.settle()
+        // No online catalogue: each device keeps its own files and nothing is waiting to be found.
+        XCTAssertEqual(phoneLib.files, ["Phone only", "Both"]); XCTAssertEqual(macLib.files, ["Mac only", "Both"])
+        XCTAssertEqual(Set(phoneLib.heldSongs.keys), [macOnly]); XCTAssertEqual(Set(macLib.heldSongs.keys), [phoneOnly])
         XCTAssertEqual(phone.syncing, 0); XCTAssertEqual(mac.syncing, 0)
 
-        // Removing the streamed copy on the Mac leaves the phone's file alone, and the song doesn't come back.
-        macLib.music.removeAll { $0.title == "Phone only" }
-        try await until("removal arrives") { phone.engine.item(LibrarySync.songs, phoneOnly)?.present == false }
-        try await Task.sleep(for: .milliseconds(200)); await phone.settle(); await mac.settle()
-        XCTAssertTrue(phoneLib.files.contains("Phone only"))
-        XCTAssertFalse(macLib.streams.contains("Phone only"))
-        XCTAssertEqual(phone.engine.item(LibrarySync.songs, phoneOnly)?.present, false)
-        XCTAssertEqual(phone.syncing, 0)
-
-        // Deleting the Mac's own file removes the phone's streamed copy.
+        // Deleting the Mac's own file removes it everywhere; the phone had nothing to delete.
         macLib.music.removeAll { $0.title == "Mac only" }
-        try await until("stream removed") { !phoneLib.streams.contains("Mac only") }
+        try await until("removal arrives") { phone.engine.item(LibrarySync.songs, macOnly)?.present == false }
+        try await Task.sleep(for: .milliseconds(200)); await phone.settle(); await mac.settle()
+        XCTAssertTrue(phoneLib.heldSongs.isEmpty)
         XCTAssertEqual(phoneLib.files, ["Phone only", "Both"])
+        XCTAssertEqual(phone.syncing, 0)
     }
 
-    func testSavedTracksFromAnOlderDeviceApplyAndAreNeverReported() async throws {
+    func testSavedTracksFromAnOlderDeviceAreIgnoredAndNeverReported() async throws {
         let phoneLib = FakeLibrary(), macLib = FakeLibrary()
         phoneLib.addFile("Local")
         let (phone, mac) = await pair(phoneLib, macLib)
@@ -381,67 +355,52 @@ final class LibrarySyncStoreTests: XCTestCase {
         var t = SharedTrack(title: "Old saved", artist: "Band", durationMs: 200_000, sourceID: "777"); t.id = LibrarySync.trackKey(t)
         func deliver() throws { for name in old.docNames() { phone.receive(mac.me, try SocialPacket.make("syncDoc", old.doc(name)), true) } }
         old.report(LibrarySync.savedTracks, [t.id: LibrarySync.trackValue(t)]); try deliver()
-        try await until("saved as a stream") { phoneLib.music.contains { $0.id == "stream:777" } }
-        // It's in the phone's library now, so it travels as a song.
-        try await until("reported as a song") { phone.engine.item(LibrarySync.songs, t.id)?.present == true && macLib.streams.contains("Old saved") }
-        old.report(LibrarySync.savedTracks, [:]); try deliver()
-        try await until("removed") { !phoneLib.music.contains { $0.id == "stream:777" } }
-        await phone.settle(); await mac.settle()
+        try await until("received") { phone.engine.item(LibrarySync.savedTracks, t.id)?.present == true }
+        await phone.settle()
+        XCTAssertEqual(phoneLib.files, ["Local"])
+        XCTAssertNil(phone.engine.item(LibrarySync.songs, t.id))
+        XCTAssertEqual(phone.syncing, 0)
         // Only the old device ever stamped a savedTracks item.
-        for store in [phone, mac] {
-            for name in store.engine.collections() where name == LibrarySync.savedTracks {
-                XCTAssertEqual(store.engine.item(name, t.id)?.stamp.device, mac.me)
-            }
-        }
-        XCTAssertEqual(phone.engine.item(LibrarySync.savedTracks, t.id)?.present, false)
+        XCTAssertEqual(phone.engine.item(LibrarySync.savedTracks, t.id)?.stamp.device, mac.me)
         XCTAssertFalse(LibrarySyncStore.groups.contains(LibrarySync.savedTracks))
     }
 
-    func testThreeThousandSongsSyncWithoutABurstOfSearches() async throws {
+    func testThreeThousandSongsSyncQuickly() async throws {
         let phoneLib = FakeLibrary(), macLib = FakeLibrary()
-        var music: [Song] = []
-        for i in 0..<3000 {
-            let location = "Music/Song \(i).flac"
-            music.append(FakeLibrary.song("Song \(i)", location: location))
-            if i % 2 == 0 { phoneLib.downloads[location] = "\(500_000 + i)" }
-        }
+        let music = (0..<3000).map { FakeLibrary.song("Song \($0)", location: "Music/Song \($0).flac") }
         phoneLib.music = music
         let began = Date()
-        let values = LibrarySongs.values(music, hidden: [], known: [:], streams: [:], downloads: phoneLib.downloads)
+        let values = LibrarySongs.values(music, known: [:])
         XCTAssertLessThan(Date().timeIntervalSince(began), 2)
         XCTAssertEqual(values.count, 3000)
-        XCTAssertEqual(values.values.filter { LibrarySync.track($0)?.sourceID != nil }.count, 1500)
+        XCTAssertTrue(values.values.allSatisfy { LibrarySync.track($0)?.sourceID == nil })
         let (phone, mac) = await pair(phoneLib, macLib)
         await link(phone, mac)
-        try await until("every song", tries: 1200) { macLib.music.count == 3000 }
+        try await until("every song", tries: 1200) { mac.engine.present(LibrarySync.songs).count == 3000 }
         await mac.settle()
         XCTAssertEqual(mac.syncing, 0)
-        XCTAssertEqual(macLib.searches, 1500, "songs with a sourceID are registered without a search")
-        XCTAssertEqual(mac.engine.present(LibrarySync.songs).count, 3000)
+        XCTAssertTrue(macLib.music.isEmpty)
         _ = phone
     }
 
     func testLibrarySongValuesAndRemovals() {
         var podcast = FakeLibrary.song("Episode", location: "Podcasts/e.mp3"); podcast.isPodcast = true
         var book = FakeLibrary.song("Chapter", location: "Audiobooks/c.m4b"); book.isAudiobook = true; book.isPodcast = true
-        let hidden = FakeLibrary.song("Hidden", location: "Music/h.flac")
-        let file = FakeLibrary.song("Copy", location: "Music/a.flac"), download = FakeLibrary.song("Copy", location: "Downloads/b.flac")
-        let values = LibrarySongs.values([podcast, book, hidden, file, download], hidden: [hidden.id], known: [:], streams: [:], downloads: ["Downloads/b.flac": "31337"])
+        let file = FakeLibrary.song("Copy", location: "Music/a.flac"), second = FakeLibrary.song("Copy", location: "Music/b.flac")
+        var stream = FakeLibrary.song("Old stream", location: "x"); stream.id = "stream:5"
+        let values = LibrarySongs.values([podcast, book, file, second, stream], known: [:])
         let key = LibrarySync.trackKey("Copy", "Band")
         XCTAssertEqual(Array(values.keys), [key])
-        XCTAssertEqual(LibrarySync.track(values[key])?.sourceID, "31337")
+        XCTAssertNil(LibrarySync.track(values[key])?.sourceID)
         XCTAssertEqual(values[key]?["_addedAt"]?.long, 1_700_000_000_000)
 
-        let stream = MusicStreams.song(AppLibrarySyncHost.online(SharedTrack(title: "Copy", artist: "Band", sourceID: "5")))
         XCTAssertEqual(LibrarySongs.removal([]), .absent)
-        XCTAssertEqual(LibrarySongs.removal([stream]), .unsave(["5"]))
         XCTAssertEqual(LibrarySongs.removal([file]), .keep)
-        XCTAssertEqual(LibrarySongs.removal([stream, download]), .keep)
     }
 
-    /// The app's host: a song from another device becomes a saved stream (shown in All Songs) and goes
-    /// again when removed there; `savedTracks` is never reported.
-    func testAppHostSavesSongsAsStreamsAndNeverReportsSavedTracks() async throws {
+    /// The app's host: a song from another device that isn't here is accepted and reported back as it is
+    /// (nothing is added, nothing waits to be found), until it's removed there; `savedTracks` is never reported.
+    func testAppHostHoldsOtherDevicesSongsAndNeverReportsSavedTracks() async throws {
         let app = AppModel()
         let host = try XCTUnwrap(app.syncHost)
         let engine = LibrarySync(me: String(repeating: "c", count: 64)), context = SyncContext(me: engine.me, engine: engine)
@@ -449,20 +408,20 @@ final class LibrarySyncStoreTests: XCTestCase {
         XCTAssertNil(before.collections[LibrarySync.savedTracks])
         XCTAssertNotNil(before.collections[LibrarySync.songs])
 
-        let id = "98\(Int.random(in: 1_000_000...9_999_999))"
-        var t = SharedTrack(title: "Sync stream " + UUID().uuidString, artist: "Sync Artist", durationMs: 180_000, sourceID: id); t.id = LibrarySync.trackKey(t)
-        addTeardownBlock { @MainActor in if let track = app.musicStreams.tracks[id], app.musicStreams.savedIDs.contains(id) { app.musicStreams.remove([track]) } }
-        let add = SyncChange(collection: LibrarySync.songs, key: t.id, present: true, value: LibrarySync.trackValue(t))
-        let added = await host.apply([add], context: context)
-        XCTAssertEqual(added, [add])
-        XCTAssertTrue(app.musicStreams.savedIDs.contains(id))
-        XCTAssertTrue(app.library.library.songs.contains { $0.id == "stream:" + id })
-        let reported = host.capture([LibrarySync.songs], context: context)().collections[LibrarySync.songs]?[t.id]
-        XCTAssertEqual(LibrarySync.track(reported)?.sourceID, id)
+        for source in ["98\(Int.random(in: 1_000_000...9_999_999))", nil] {
+            var t = SharedTrack(title: "Elsewhere " + UUID().uuidString, artist: "Sync Artist", durationMs: 180_000, sourceID: source); t.id = LibrarySync.trackKey(t)
+            let add = SyncChange(collection: LibrarySync.songs, key: t.id, present: true, value: LibrarySync.trackValue(t))
+            let added = await host.apply([add], context: context)
+            XCTAssertEqual(added, [add])
+            XCTAssertFalse(app.library.library.songs.contains { $0.title == t.title })
+            XCTAssertNil(host.unmatched[t.id])
+            let reported = host.capture([LibrarySync.songs], context: context)().collections[LibrarySync.songs]?[t.id]
+            XCTAssertEqual(reported.flatMap { LibrarySync.track($0) }?.title, t.title)
 
-        let remove = SyncChange(collection: LibrarySync.songs, key: t.id, present: false, value: nil)
-        let removed = await host.apply([remove], context: context)
-        XCTAssertEqual(removed, [remove])
-        XCTAssertFalse(app.musicStreams.savedIDs.contains(id))
+            let remove = SyncChange(collection: LibrarySync.songs, key: t.id, present: false, value: nil)
+            let removed = await host.apply([remove], context: context)
+            XCTAssertEqual(removed, [remove])
+            XCTAssertNil(host.capture([LibrarySync.songs], context: context)().collections[LibrarySync.songs]?[t.id])
+        }
     }
 }

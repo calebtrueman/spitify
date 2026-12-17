@@ -18,7 +18,7 @@ struct SearchView: View {
                     if !lib.albums.isEmpty { SectionHeader(title: "Your albums"); browse(lib.albums.map { ($0.title, $0.songs, Route.album($0.id)) }) }
                     if !lib.genres.isEmpty { SectionHeader(title: "Browse your genres") ; browse(lib.genres.map { ($0.name, $0.songs, Route.genre($0.name)) }) }
                 } else {
-                    OnlineMusicView(query: query)
+                    MixedSearchView(query: query)
                 }
             }.padding(.bottom, 24)
         }

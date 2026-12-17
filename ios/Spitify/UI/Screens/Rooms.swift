@@ -5,14 +5,13 @@ struct RoomsView: View {
     @State private var name = ""
     @State private var link = ""
     @State private var query = ""
-    @State private var results: [OnlineTrack] = []
     @State private var message: String?
     var body: some View {
         AppList {
             if let room = app.rooms.room {
                 Section(room.name) {
                     Text(app.rooms.isHost ? "You host this Room" : "Listening with the host")
-                    Text("Everyone streams their own copy. An unavailable song may leave one person silent. Rooms need the host's app to stay connected.").text(.caption)
+                    Text("Everyone plays their own copy from their library. A song someone doesn't have leaves them silent for that song. Rooms need the host's app to stay connected.").text(.caption)
                     ShareLink("Invite someone", item: SocialLink(type: "room", owner: room.host, id: room.id).url)
                     Text("\(room.members.count) guests")
                     if app.rooms.isHost {
@@ -46,12 +45,12 @@ struct RoomsView: View {
                     }
                 }
                 Section("Add a song") {
-                    TextField("Find a song", text: $query)
-                    ForEach(results) { track in
-                        Button { perform { try await app.rooms.add([SharedTrack(title: track.title, artist: track.artist, album: track.album, durationMs: track.durationMs, sourceID: track.id, releaseID: track.releaseID, artwork: track.artwork)]) } } label: {
+                    TextField("Find a song in your library", text: $query)
+                    ForEach(results) { song in
+                        Button { perform { try await app.rooms.add([SharedTrack.from(song)]) } } label: {
                             MediaRowContent(inset: 0) {
-                                PlaylistCover(url: track.artwork).frame(width: MediaLayout.rowArt, height: MediaLayout.rowArt)
-                            } detail: { MediaRowText(title: track.title, subtitle: track.artist) } trailing: { EmptyView() }
+                                ArtworkView(song).frame(width: MediaLayout.rowArt, height: MediaLayout.rowArt)
+                            } detail: { MediaRowText(title: song.title, subtitle: song.artist) } trailing: { EmptyView() }
                         }
                     }
                 }
@@ -75,12 +74,11 @@ struct RoomsView: View {
             if let message { Text(message) }
             if let message = app.rooms.message { Text(message) }
         }.navigationTitle("Rooms")
-        .task(id: query) {
-            results = []
-            guard query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { return }
-            do { try await Task.sleep(for: .milliseconds(350)); let found = try await MonochromeClient().search(query); try Task.checkCancellation(); results = found }
-            catch { if !Task.isCancelled { message = error.localizedDescription } }
-        }
+    }
+    private var results: [Song] {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { return [] }
+        return Array(app.library.library.songs.compactMap { song in SearchMatch.score(query, title: song.title, artist: song.artist, album: song.album).map { (song, $0) } }
+            .sorted { $0.1 > $1.1 }.prefix(30).map(\.0))
     }
     private func perform(_ action: @escaping () async throws -> Void) { Task { do { try await action(); message = nil } catch { message = error.localizedDescription } } }
 }

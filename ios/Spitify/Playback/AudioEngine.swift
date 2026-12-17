@@ -213,11 +213,9 @@ final class EngineBackend {
 @MainActor
 final class StreamBackend {
     let player = AVPlayer()
-    private let makeLoader: (OnlineTrack) -> MusicResourceLoader
     private let makeLevelingTap: () -> MTAudioProcessingTap?
     var onFinished: (() -> Void)?
     private var endObserver: Any?
-    private var resourceLoader: MusicResourceLoader?
     private var statusObserver: NSKeyValueObservation?
     var onError: (() -> Void)?
     private var rate: Float = 1
@@ -232,9 +230,8 @@ final class StreamBackend {
         didSet { if let item = player.currentItem { configureLeveling(item, play: wantsPlay) } }
     }
 
-    init(makeLevelingTap: @escaping () -> MTAudioProcessingTap? = { StreamLeveling.makeTap() },
-         makeLoader: @escaping (OnlineTrack) -> MusicResourceLoader = { MusicResourceLoader(track: $0) }) {
-        self.makeLevelingTap = makeLevelingTap; self.makeLoader = makeLoader
+    init(makeLevelingTap: @escaping () -> MTAudioProcessingTap? = { StreamLeveling.makeTap() }) {
+        self.makeLevelingTap = makeLevelingTap
     }
 
     func load(_ url: URL, at seconds: Double, play: Bool) {
@@ -246,19 +243,13 @@ final class StreamBackend {
         seekCooldown?.cancel(); seekCooldown = nil
         loadVersion = UUID(); pendingSeek = seconds > 0 ? seconds : nil; seeking = false
         loadTask?.cancel(); wantsPlay = play
-        resourceLoader?.stop(); resourceLoader = nil
-        let item: AVPlayerItem
-        if url.scheme == "spitify", let track = MusicStreams.shared.tracks[url.lastPathComponent] {
-            let loader = makeLoader(track); resourceLoader = loader
-            item = AVPlayerItem(asset: loader.asset())
-        } else { item = AVPlayerItem(url: url) }
+        let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 10
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
                 if item.status == .readyToPlay { self.finishPendingSeek(); return }
                 guard item.status == .failed else { return }
-                self.resourceLoader?.stop(discard: true); self.resourceLoader = nil
                 self.loadTask?.cancel(); self.loadTask = nil
                 // A fresh connection or decoder can fail once and work immediately on retry.
                 // Keep the selected song while giving that first start one more chance.
@@ -316,7 +307,7 @@ final class StreamBackend {
         wantsPlay = false; loadVersion = UUID(); pendingSeek = nil; seeking = false
         seekCooldown?.cancel(); seekCooldown = nil
         retryTask?.cancel(); retryTask = nil; loadTask?.cancel(); loadTask = nil
-        player.pause(); statusObserver = nil; player.replaceCurrentItem(with: nil); resourceLoader?.stop(); resourceLoader = nil
+        player.pause(); statusObserver = nil; player.replaceCurrentItem(with: nil)
     }
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }

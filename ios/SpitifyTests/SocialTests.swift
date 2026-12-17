@@ -15,23 +15,14 @@ final class SocialTests: XCTestCase {
         XCTAssertEqual(router.paths[.home]?.count, 0)
     }
 
-    @MainActor func testPlaylistReusesPreviouslyMatchedSongWithoutSearch() async throws {
+    /// Shared and imported songs only ever match this library; old catalogue ids never make a stream.
+    @MainActor func testSharedSongWithCatalogueIDIsNotFoundWithoutALocalCopy() async throws {
         let app = AppModel()
-        let title = "Saved match " + UUID().uuidString
-        let track = OnlineTrack(id: "998811221", title: title, artist: "Test Artist", album: "Test Album", releaseID: "1", durationMs: 120000, trackNumber: 1, discNumber: 1, artwork: "https://images.example.com/matched-cover.jpg", playable: true)
-        let expected = app.musicStreams.register(track)
-        let shared = SharedTrack(title: title, artist: "Test Artist", durationMs: 120000)
-        let result = try await SharedSongMatch.resolve(shared, app: app)
-        XCTAssertEqual(result.id, expected.id)
-        XCTAssertEqual(result.artURL, track.artwork)
-        XCTAssertNil(shared.artwork)
-    }
-    func testExplicitFlagSurvivesSongConversionAndOldSavedTracks() throws {
-        let track = try XCTUnwrap(MonochromeClient.track(["id": "123", "title": "Song", "artistNames": ["Artist"], "explicit": true]))
-        XCTAssertEqual(track.explicit, true)
-        let encoded = try JSONEncoder().encode(track)
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any]); object.removeValue(forKey: "explicit")
-        XCTAssertNil(try JSONDecoder().decode(OnlineTrack.self, from: JSONSerialization.data(withJSONObject: object)).explicit)
+        let shared = SharedTrack(title: "Not here " + UUID().uuidString, artist: "Test Artist", durationMs: 120000, sourceID: "998811221", releaseID: "1")
+        do { _ = try await SharedSongMatch.resolve(shared, app: app); XCTFail("A song without a local copy must not be found") }
+        catch { XCTAssertTrue(PlaylistMatches.shared.failed.contains(PlaylistMatches.key(shared))) }
+        XCTAssertNil(app.lookup("stream:998811221"))
+        PlaylistMatches.shared.retry([shared])
     }
     let owner = String(repeating: "a", count: 64)
     let editor = String(repeating: "b", count: 64)

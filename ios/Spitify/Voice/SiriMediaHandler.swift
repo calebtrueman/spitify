@@ -60,26 +60,14 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
         let type = intent.mediaSearch?.mediaType ?? .unknown
         let matches = VoiceLibrary.match(query, in: items).filter { type == .unknown || Self.type($0.id) == type }
         if !matches.isEmpty { return matches }
-        if type == .artist { return await VoiceLibrary.search(query).filter { $0.id.hasPrefix("artist:") || $0.id.hasPrefix("onlineArtist:") } }
-        guard type == .song || type == .unknown, let tracks = try? await MonochromeClient().search(query) else { return [] }
-        return tracks.filter { track in
-            guard track.playable else { return false }
-            if let title = intent.mediaSearch?.mediaName, !title.isEmpty,
-               foldForSearch(title) != foldForSearch(track.title) { return false }
-            if let artist = intent.mediaSearch?.artistName, !artist.isEmpty,
-               !foldForSearch(track.artist).contains(foldForSearch(artist)) { return false }
-            return true
-        }.prefix(6).map { track in
-            let song = MusicStreams.shared.register(track)
-            return SpitifyMedia(id: "song:" + song.id, title: song.title, subtitle: "Song by " + song.artist)
-        }
+        return []
     }
 
     static func type(_ id: String) -> INMediaItemType {
         switch id.split(separator: ":", maxSplits: 1).first {
         case "song": return .song
         case "album": return .album
-        case "artist", "onlineArtist": return .artist
+        case "artist": return .artist
         case "playlist", "allSongs", "liked": return .playlist
         case "episode": return .podcastEpisode
         case "show": return .podcastShow
@@ -92,7 +80,7 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
     }
 }
 
-extension MusicBackgroundAppDelegate {
+extension SpitifyAppDelegate {
     func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
         intent is INPlayMediaIntent ? SiriMediaHandler() : nil
     }

@@ -66,7 +66,7 @@ final class SpotifyImport {
         Task { _ = await run(playlist, library: app.library) { try await Self.resolveAndSave($0, app: app) } }
     }
 
-    /// Matches every song (a local copy, else a catalogue stream; at most 4 at a time), then creates or
+    /// Matches every song to a copy in your library (at most 4 at a time), then creates or
     /// updates the library playlist with the matched songs in Spotify's order. With `deferring`, nothing
     /// changes and nil is returned when most songs couldn't be matched (probably offline).
     @discardableResult
@@ -107,14 +107,12 @@ final class SpotifyImport {
         return Result(playlistID: id, added: found.count, unmatched: unmatched)
     }
 
-    /// Each track's song in order (nil when not found), resolving at most `maxRunning` at a time.
-    /// The song for a Spotify track; a stream is also saved to the library, as "Add to playlist" does on every platform.
+    /// The song in your library for a Spotify track (songs you don't have aren't added).
     static func resolveAndSave(_ track: SharedTrack, app: AppModel) async throws -> Song {
-        let song = try await SharedSongMatch.resolve(track, app: app)
-        if let stream = app.musicStreams.track(song), !app.musicStreams.savedIDs.contains(stream.id) { app.musicStreams.save([stream]) }
-        return song
+        try await SharedSongMatch.resolve(track, app: app)
     }
 
+    /// Each track's song in order (nil when not found), resolving at most `maxRunning` at a time.
     static func match(_ tracks: [SharedTrack], resolve: @escaping Resolve, progress: @escaping (Int) -> Void) async -> [Song?] {
         var results = [Song?](repeating: nil, count: tracks.count)
         var next = 0, done = 0

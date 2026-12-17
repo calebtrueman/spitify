@@ -1,6 +1,21 @@
 import Foundation
 
+enum MusicSourceError: LocalizedError {
+    case message(String)
+    case http(Int)
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        case .http(let code): return "The server returned an error (\(code))."
+        }
+    }
+}
+
 enum HTTP {
+    static func check(_ response: URLResponse) throws {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw MusicSourceError.http(code) }
+    }
     /// App Transport Security blocks plain-http requests; many podcast feeds and enclosures still
     /// list http:// links that also work over https.
     static func secure(_ url: URL) -> URL {

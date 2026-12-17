@@ -2,11 +2,11 @@
 
 A SwiftUI port of Spitify. It has the same on-device recommendation engine (ported from Kotlin, with the same tests), synced lyrics, crossfade, a 10-band EQ, podcasts, LibriVox audiobooks, metadata/artwork fetching and editing, themes, and first-run profile setup. It runs on iOS 17+ (iPhone XS / XR and newer, including the iPhone 13).
 
-## Online music and saved listening
+## Your music, played on your phone
 
-Search for a song or album, then choose **Play**, **Add to Library**, or **Download**. Play starts audio as it arrives. Add to Library saves the song details; Download keeps an offline file. Streaming uses a separate 1 GB cache, with older audio removed first. Clear it in Settings without removing downloads. [More about streaming](../docs/STREAMING.md).
+Spitify plays the music files you add (see below). Online music streaming and downloading were removed when the catalogue service they used shut down; songs downloaded before then are ordinary files in `Music/Monochrome` and keep playing. Songs that were only saved online no longer appear. Search covers your library plus podcasts, audiobooks and shared or Spotify playlists, which play the matching songs from your library.
 
-Swipe down over the full player to return to the bottom rail. Lock-screen song details follow the current queue. On supported iOS versions, album artwork can appear expanded; iOS controls that presentation. EQ and crossfade apply to local files and downloads, while live streams use the system player.
+Swipe down over the full player to return to the bottom rail. Lock-screen song details follow the current queue. On supported iOS versions, album artwork can appear expanded; iOS controls that presentation. EQ and crossfade apply to your music files; podcasts and books use the system player.
 
 <img src="../docs/screenshots/ios-player.png" width="220" alt="iPhone player"> <img src="../docs/screenshots/ios-album.png" width="220" alt="iPhone album page">
 
@@ -75,8 +75,7 @@ try “Play [song, album, artist, playlist, or show] in Spitify,” “Resume Sp
 “Pause Spitify,” “Next song in Spitify,” “Previous song in Spitify,”
 “Turn shuffle on in Spitify,” or “Set repeat to song in Spitify.”
 These actions also appear in Apple's Shortcuts app. Named shortcuts use your library,
-followed shows, and current queue. When a name has no local match, **Play in Spitify**
-also searches online artists and songs.
+followed shows, and current queue.
 
 If Siri hears “Spotify,” pronounce Spitify as “spit-if-eye” and try
 “Resume in Spitify player” or “Play Liked Songs in Spitify player.” The app includes
@@ -106,41 +105,16 @@ We do not rely on alternate app-name aliases: Apple's current
 requires an Intents extension, which this app does not ship.
 
 “Keep music playing” is on by default. The queue keeps manual picks first, then the
-selected album or playlist, then a separate Autoplay section. It refreshes suggestions
-as you listen and skips tracks that fail. Repeat, sleep timers, listening rooms, and
+selected album or playlist, then a separate Autoplay section from your library. It refreshes
+suggestions as you listen and skips tracks that fail. Repeat, sleep timers, listening rooms, and
 explicitly clearing the queue take priority. Podcasts and books do not lead into music.
 
 “Normalize volume” is on by default. Local files are measured from decoded samples;
-streams use a decoded-audio tap. Loud songs are lowered, quiet songs are never boosted,
-and the app never raises the phone's volume. Audio format detection uses file bytes
-rather than a server's label, including Ogg/Opus returned from a FLAC-labeled source.
+podcasts and books use a decoded-audio tap. Loud songs are lowered, quiet songs are never
+boosted, and the app never raises the phone's volume. Audio format detection uses file
+bytes rather than the file's suffix, including Ogg/Opus saved with a .flac name.
 Native Ogg/Opus playback and normalization were checked on iOS 26.4; older iOS decoder
 support may differ.
-
-To repeat the stream checks, start the local fixture server from the `ios` folder:
-
-```sh
-python3 scripts/stream_fixture.py --generate
-```
-
-`--generate` needs `ffmpeg` on PATH and creates only synthetic 30-second tones under
-`work/stream-fixture`. The server sends audio slowly, uses a wrong FLAC label, and can
-split a file into byte ranges. Leave it running, then use another terminal:
-
-```sh
-TEST_RUNNER_SPITIFY_STREAM_TEST_BASE=http://127.0.0.1:18952 \
-TEST_RUNNER_SPITIFY_AUDIO_LIVE_CHECK=1 \
-xcodebuild -project Spitify.xcodeproj -scheme Spitify \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  CODE_SIGNING_ALLOWED=NO -only-testing:SpitifyTests/StreamRecoveryTests test
-```
-
-Choose an installed simulator name if it differs. These five checks cover a failed
-first start, one retry only, cancelling an old retry, paused seeking, and quick Opus
-seeks. The live flag also checks the reported Buggles recording with an empty listening
-cache. The seek checks count non-silent samples after the normal volume adjustment,
-including while the record is being moved. They do not measure a phone's speaker or
-Bluetooth output. Omit the live flag to skip the network recording check.
 
 The car's built-in Now Playing screen uses the same audio, artwork, and play/pause/
 skip controls as the phone. The separate Spitify CarPlay screens include library

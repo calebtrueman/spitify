@@ -6,7 +6,6 @@ struct SharedPlaylistEditor: View {
     @State private var name = ""
     @State private var description = ""
     @State private var query = ""
-    @State private var results: [OnlineTrack] = []
     @State private var selected: [String: SharedTrack] = [:]
     @State private var message: String?
     @State private var busy = false
@@ -19,17 +18,8 @@ struct SharedPlaylistEditor: View {
                 Button("Save details") { send(SharedEdit(playlistID: playlist.id, owner: playlist.owner, action: "rename", name: name, description: description)) }
             }
             Section(playlist.kind == "mix" ? "Your contribution" : "Add songs") {
-                TextField("Find a song", text: $query)
+                TextField("Find a song in your library", text: $query)
                 if playlist.kind == "mix" { Text("Pick up to 100 songs. Sending replaces your previous contribution. The mix takes turns between each person's songs and skips repeats.").text(.caption) }
-                ForEach(results) { track in
-                    Button {
-                        let key = "remote:" + track.id
-                        if selected[key] != nil { selected.removeValue(forKey: key) }
-                        else if selected.count < 100 { selected[key] = SharedTrack(title: track.title, artist: track.artist, album: track.album, durationMs: track.durationMs, sourceID: track.id, releaseID: track.releaseID, artwork: track.artwork) }
-                    } label: {
-                        SharedTrackLabel(track: SharedTrack(title: track.title, artist: track.artist, artwork: track.artwork), matched: MusicStreams.song(track), selected: selected["remote:" + track.id] != nil)
-                    }
-                }
                 Text("\(selected.count) selected").text(.caption)
                 if !selected.isEmpty { Button("Clear selection") { selected = [:] } }
                 ForEach(Array(app.library.library.songs.filter { query.isEmpty || SearchMatch.score(query, title: $0.title, artist: $0.artist, album: $0.album) != nil }.prefix(30))) { song in
@@ -57,12 +47,6 @@ struct SharedPlaylistEditor: View {
             if let message { Text(message) }
         }.disabled(busy).navigationTitle(playlist.kind == "mix" ? "Edit Shared Mix" : "Edit playlist").toolbar { EditButton() }
         .onAppear { name = playlist.name; description = playlist.description }
-        .task(id: query) {
-            results = []
-            guard query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { return }
-            do { try await Task.sleep(for: .milliseconds(350)); let found = try await MonochromeClient().search(query); try Task.checkCancellation(); results = found }
-            catch { if !Task.isCancelled { message = error.localizedDescription } }
-        }
     }
     private func send(_ edit: SharedEdit) {
         busy = true

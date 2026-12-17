@@ -1,8 +1,11 @@
 import SwiftUI
 
+/// Siri hands play requests to the app (SiriMediaHandler).
+final class SpitifyAppDelegate: NSObject, UIApplicationDelegate {}
+
 @main
 struct SpitifyApp: App {
-    @UIApplicationDelegateAdaptor(MusicBackgroundAppDelegate.self) private var downloadDelegate
+    @UIApplicationDelegateAdaptor(SpitifyAppDelegate.self) private var appDelegate
     @State private var app = AppModel.shared
     @State private var router = Router()
     @Environment(\.colorScheme) private var scheme
@@ -78,18 +81,12 @@ struct RootView: View {
             Button("Allow") { if let link = app.devices.linkRequest { app.devices.allow(link) } }
             Button("Don't allow", role: .cancel) { if let link = app.devices.linkRequest { app.devices.deny(link) } }
         } message: { Text("It will see what you play and can control playback.") }
-        .task { await app.start(); openReleaseFeedIfRequested() }
-        .onReceive(NotificationCenter.default.publisher(for: .init("SpitifyOpenReleaseFeed"))) { _ in openReleaseFeedIfRequested() }
-        .onChange(of: phase) { _, new in if new == .active { app.devices.foreground(); app.librarySync.foreground(); app.scheduleWidgets(); app.musicDownloads.resumePending(); Task { await app.library.scan() }; Task { await app.artistFollows.refresh() } } }
+        .task { await app.start() }
+        .onChange(of: phase) { _, new in if new == .active { app.devices.foreground(); app.librarySync.foreground(); app.scheduleWidgets(); Task { await app.library.scan() } } }
         .sheet(isPresented: Binding(get: { incomingLink != nil }, set: { if !$0 { incomingLink = nil } })) {
             if let value = incomingLink, let link = SocialLink.parse(value) { NavigationStack { IncomingShareView(link: link) }.environment(app) }
         }
         .onOpenURL { url in Task { await openExternal(url) } }
-    }
-
-    private func openReleaseFeedIfRequested() {
-        guard UserDefaults.standard.bool(forKey: "openReleaseFeed") else { return }
-        UserDefaults.standard.removeObject(forKey: "openReleaseFeed"); router.tab = .library; router.go(.releases)
     }
 
     private func tab<V: View>(_ t: Tab, _ title: String, _ icon: String, @ViewBuilder content: () -> V) -> some View {
@@ -149,10 +146,7 @@ struct RouteView: View {
     var body: some View {
         switch route {
         case .album(let id): AlbumView(id: id)
-        case .catalogAlbum(let album): OnlineAlbumView(album: album)
-        case .catalogSong(let track): OnlineAlbumView(album: OnlineAlbum(id: track.releaseID, title: track.album, artist: track.artist, artwork: track.artwork), single: track)
         case .artist(let name): ArtistView(name: name)
-        case .onlineArtistName(let name): ArtistLandingView(name: name)
         case .friends: FriendsView()
         case .rooms: RoomsView()
         case .friendCode: FriendCodeView()
@@ -166,7 +160,6 @@ struct RouteView: View {
         case .show(let id): ShowView(id: id)
         case .book(let id): BookView(showId: id)
         case .localBook(let key): BookView(localKey: key)
-        case .releases: ArtistReleasesView()
         case .settings: SettingsView()
         case .appearance: AppearanceView()
         case .equalizer: EqualizerView()

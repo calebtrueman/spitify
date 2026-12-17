@@ -25,8 +25,8 @@ final class AppLibrarySyncHost: LibrarySyncHost {
     @ObservationIgnored private var tracks: [String: SharedTrack] = [:]
     /// Song key → local song id found for it.
     @ObservationIgnored private var matched: [String: String] = [:]
-    /// Remote items accepted but not expressible here (a setting iOS can't show, progress for something
-    /// that isn't here). They're reported back as they are, so nothing is undone.
+    /// Remote items accepted but not expressible here (a song from the old online catalogue, a setting
+    /// iOS can't show). They're reported back as they are, so nothing is undone on other devices.
     @ObservationIgnored private var held: [String: [String: SyncObject]] = [:]
     /// For a held setting: this device's own value when it was held; changing it here drops the held one.
     @ObservationIgnored private var heldLocal: [String: SyncJSON] = [:]
@@ -39,36 +39,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var index: (revision: Int, keys: [String: [String]])?
 
-    /// Fetches full catalogue details for streams added for synced songs.
-    @ObservationIgnored let details: StreamDetails
-    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
-    @ObservationIgnored private var checkedExisting = false
-
-    init(app: AppModel, details: StreamDetails? = nil) {
-        self.app = app
-        self.details = details ?? StreamDetails(streams: app.musicStreams)
-        self.details.onChanged = { [weak self] in self?.detailsArrived() }
-    }
-
-    /// Album and artist pages pick up new details; many arrive together, so the library rebuilds once.
-    private func detailsArrived() {
-        guard rebuildTask == nil else { return }
-        rebuildTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard let self else { return }
-            self.rebuildTask = nil
-            self.app.library.rebuild()
-        }
-    }
-
-    /// Once on start: synced streams (saved, matched or in a playlist) still missing a cover or album.
-    func checkExistingStreams() {
-        guard !checkedExisting else { return }
-        checkedExisting = true
-        var ids = app.musicStreams.savedIDs
-        for id in matched.values.map({ $0 }) + app.library.playlists.flatMap(\.songIds) where id.hasPrefix("stream:") { ids.insert(String(id.dropFirst(7))) }
-        for id in ids.sorted() { details.request(id) }
-    }
+    init(app: AppModel) { self.app = app }
 
     var loaded: Bool { app.library.loaded }
     var isPlaying: Bool { app.player.isPlaying }
@@ -82,9 +53,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         let library = app.library
         switch group {
         case LibrarySync.liked: _ = library.liked
-        // Saved streams are part of the library: saving or removing one rebuilds it.
         case LibrarySync.songs: _ = library.libraryRevision
-        case LibrarySync.followedArtists: _ = app.artistFollows.artists
         case LibrarySync.hiddenSongs: _ = library.hiddenSongs
         case LibrarySync.hiddenArtists: _ = library.hiddenArtists
         case LibrarySync.hiddenMixes: _ = app.deletedMixIDs
@@ -105,16 +74,24 @@ final class AppLibrarySyncHost: LibrarySyncHost {
 
     // MARK: Reporting
 
-    /// A song by local id: library songs and catalogue streams (never the slow episode list).
-    private func song(_ id: String) -> Song? { app.library.library.songById[id] ?? app.musicStreams.lookup(id) }
+    /// A song by local id: library songs (never the slow episode list).
+    private func song(_ id: String) -> Song? { app.library.library.songById[id] }
 
-    private func downloadedIDs() -> [String: String] {
-        Dictionary(app.musicDownloads.jobs.filter { $0.state == .complete }.map { ($0.relativePath, $0.track.id) }, uniquingKeysWith: { a, _ in a })
+    /// Saved catalogue songs and followed catalogue artists from older apps: this device neither shows nor
+    /// reports them, so it never removes them from the devices that still have them.
+    static let ignored: Set<String> = [LibrarySync.savedTracks, LibrarySync.followedArtists]
+
+    /// A song from the old online catalogue (older apps send its catalogue id) that has no copy here. It
+    /// isn't shown or reported missing; it's held and reported back unchanged.
+    private func holdCatalogue(_ change: SyncChange, _ track: SharedTrack?) -> Bool {
+        guard track?.sourceID != nil, let value = change.value else { return false }
+        held[change.collection, default: [:]][change.key] = value
+        return true
     }
 
     func capture(_ groups: Set<String>, context: SyncContext) -> @Sendable () -> SyncCapture {
         let library = app.library, me = context.me, engine = context.engine
-        let known = tracks, streams = app.musicStreams.tracks, downloads = downloadedIDs()
+        let known = tracks
         var songs: [String: Song] = [:]
         func need(_ ids: some Sequence<String>) { for id in ids where songs[id] == nil && known[id] == nil { if let s = song(id) { songs[id] = s } } }
 
@@ -132,13 +109,6 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         if let resume { need(resume.keys.filter { !$0.hasPrefix("ep:") }) }
 
         var fixed: [String: [String: SyncObject]] = [:]
-        if groups.contains(LibrarySync.followedArtists) {
-            fixed[LibrarySync.followedArtists] = Dictionary(app.artistFollows.artists.map { a in
-                var artist: SyncObject = ["id": .string(a.id), "name": .string(a.name)]
-                if let art = a.artwork { artist["artwork"] = .string(art) }
-                return (a.id, ["_artist": .object(artist)])
-            }, uniquingKeysWith: { a, _ in a })
-        }
         if groups.contains(LibrarySync.hiddenArtists) {
             var out: [String: SyncObject] = [:]
             for name in library.hiddenArtists { let key = LibrarySync.fold(name); if !key.isEmpty { out[key] = ["_name": .string(name)] } }
@@ -204,7 +174,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
             var out = SyncCapture()
             func track(_ id: String) -> SharedTrack? {
                 if let t = known[id] ?? out.learned[id] { return t }
-                guard let song = found[id], let t = Self.shared(song, streams: streams, downloads: downloads) else { return nil }
+                guard let song = found[id], let t = Self.shared(song) else { return nil }
                 out.learned[id] = t
                 return t
             }
@@ -217,7 +187,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
             if let liked { out.collections[LibrarySync.liked] = songItems(liked.keys) { ["_addedAt": .int(Int64(liked[$0]!.timeIntervalSince1970 * 1000))] } }
             if let hiddenSongs { out.collections[LibrarySync.hiddenSongs] = songItems(hiddenSongs) }
             // `savedTracks` (1.0.26) is never reported again: an empty report would remove every saved stream elsewhere.
-            if let librarySongs { out.collections[LibrarySync.songs] = LibrarySongs.values(librarySongs, hidden: [], known: known, streams: streams, downloads: downloads) }
+            if let librarySongs { out.collections[LibrarySync.songs] = LibrarySongs.values(librarySongs, known: known) }
             if let listens {
                 var stats: [String: (track: SharedTrack, plays: Int64, skips: Int64, last: Int64)] = [:]
                 for l in listens {
@@ -303,10 +273,10 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         let listens = Array(app.library.listens.filter { $0.device == nil && $0.at >= cutoff }.suffix(LibrarySyncStore.historySeedLimit))
         var songs: [String: Song] = [:]
         for id in Set(listens.map(\.songId)) where tracks[id] == nil { if let s = song(id) { songs[id] = s } }
-        let known = tracks, streams = app.musicStreams.tracks, downloads = downloadedIDs(), found = songs
+        let known = tracks, found = songs
         return {
             listens.compactMap { l in
-                guard let t = known[l.songId] ?? found[l.songId].flatMap({ Self.shared($0, streams: streams, downloads: downloads) }) else { return nil }
+                guard let t = known[l.songId] ?? found[l.songId].flatMap({ Self.shared($0) }) else { return nil }
                 return Self.historyItem(l, track: t, me: me)
             }
         }
@@ -314,7 +284,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
 
     /// Called for each local listen.
     func recorded(_ listen: Listen, me: String) {
-        guard listen.device == nil, let t = tracks[listen.songId] ?? song(listen.songId).flatMap({ Self.shared($0, streams: app.musicStreams.tracks, downloads: downloadedIDs()) }) else { return }
+        guard listen.device == nil, let t = tracks[listen.songId] ?? song(listen.songId).flatMap({ Self.shared($0) }) else { return }
         if tracks[listen.songId] == nil { tracks[listen.songId] = t }
         let (key, value) = Self.historyItem(listen, track: t, me: me)
         onPlay?(key, value)
@@ -326,14 +296,11 @@ final class AppLibrarySyncHost: LibrarySyncHost {
                                                     "durationMs": .int(l.durationMs), "skipped": .bool(l.skipped)])
     }
 
-    /// `SharedTrack.from` without the main actor; `id` is the song key.
-    nonisolated static func shared(_ song: Song, streams: [String: OnlineTrack], downloads: [String: String]) -> SharedTrack? {
-        let remote = song.id.hasPrefix("stream:") ? streams[String(song.id.dropFirst(7))] : nil
-        let source = remote.flatMap { MonochromeClient.id($0.id) } ?? (song.kind == .file ? downloads[song.location].flatMap { MonochromeClient.id($0) } : nil)
+    /// `SharedTrack.from` without the main actor; `id` is the song key. No catalogue ids: this device's songs are its own files.
+    nonisolated static func shared(_ song: Song) -> SharedTrack? {
         var title = String(song.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)); if title.isEmpty { title = "Unknown song" }
         var artist = String(song.artist.prefix(500)); if artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { artist = "Unknown artist" }
         var track = SharedTrack(title: title, artist: artist, album: String(song.album.prefix(500)), durationMs: max(0, min(song.durationMs, 86_400_000)),
-                                sourceID: source, releaseID: remote?.releaseID.isEmpty == false ? remote?.releaseID : nil,
                                 artwork: song.artURL.flatMap { SocialRules.publicURL($0) ? $0 : nil })
         track.id = LibrarySync.trackKey(track)
         return track.valid() ? track : nil
@@ -431,7 +398,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
 
     // MARK: Matching songs
 
-    /// Song key → local song ids (files, downloads and saved streams), rebuilt off the main thread when the library changes.
+    /// Song key → local song ids, rebuilt off the main thread when the library changes.
     private func localIndex() async -> [String: [String]] {
         let library = app.library
         if let index, index.revision == library.libraryRevision { return index.keys }
@@ -446,25 +413,16 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         return keys
     }
 
-    /// The local song for a remote song: a local copy with that key (closest length), then the catalogue
-    /// stream by `sourceID`, then (with `search`) the shared-track matcher in the background.
+    /// The local song for a remote song: a local copy with that key (closest length), then (with `search`)
+    /// the shared-track matcher in the background. Old catalogue songs without a copy here aren't searched for.
     private func resolve(_ key: String, _ track: SharedTrack?, index: [String: [String]], search: Bool) -> Song? {
         if let id = matched[key], let song = song(id) { return song }
         let target = track?.durationMs ?? 0
         if let local = (index[key] ?? []).compactMap(song).min(by: { abs($0.durationMs - target) < abs($1.durationMs - target) }) { return remember(key, track, local) }
         guard let track else { return nil }
-        if let source = track.sourceID {
-            let song = remember(key, track, app.musicStreams.register(Self.online(track)))
-            details.request(source)
-            return song
-        }
+        if track.sourceID != nil { return nil }
         if search && unmatched[key] == nil && resolving.insert(key).inserted { queue.append((key, track)); pump() }
         return nil
-    }
-
-    nonisolated static func online(_ track: SharedTrack) -> OnlineTrack {
-        OnlineTrack(id: track.sourceID ?? "", title: track.title, artist: track.artist, album: track.album, releaseID: track.releaseID ?? "",
-                    durationMs: track.durationMs, trackNumber: 0, discNumber: 1, artwork: track.artwork, playable: true)
     }
 
     @discardableResult private func remember(_ key: String, _ track: SharedTrack?, _ song: Song) -> Song {
@@ -482,7 +440,6 @@ final class AppLibrarySyncHost: LibrarySyncHost {
                 do {
                     let song = try await SharedSongMatch.resolve(track, app: self.app)
                     self.remember(key, track, song); self.unmatched[key] = nil
-                    if song.id.hasPrefix("stream:") { self.details.request(String(song.id.dropFirst(7))) }
                     self.scheduleRetry()
                 } catch { self.unmatched[key] = track }
                 self.resolving.remove(key); self.running -= 1; self.pump()
@@ -521,9 +478,8 @@ final class AppLibrarySyncHost: LibrarySyncHost {
             switch collection {
             case LibrarySync.liked: done += applyLiked(list, index)
             case LibrarySync.hiddenSongs: done += applyHiddenSongs(list, index)
-            // `savedTracks` from 1.0.26 devices means the same as `songs`.
-            case LibrarySync.songs, LibrarySync.savedTracks: done += applySongs(list, index)
-            case LibrarySync.followedArtists: done += applyArtists(list)
+            case LibrarySync.songs: done += applySongs(list, index)
+            case _ where Self.ignored.contains(collection): done += list
             case LibrarySync.hiddenArtists: done += applyHiddenArtists(list)
             case LibrarySync.hiddenMixes:
                 for change in list { app.setMixDeleted(change.key, change.present) }
@@ -569,9 +525,12 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         var liked = app.library.liked, done: [SyncChange] = []
         for change in list {
             if change.present {
-                guard let song = resolve(change.key, LibrarySync.track(change.value), index: index, search: true) else { continue }
-                if liked[song.id] == nil { liked[song.id] = addedAt(change.value) }
+                let track = LibrarySync.track(change.value)
+                if let song = resolve(change.key, track, index: index, search: true) {
+                    if liked[song.id] == nil { liked[song.id] = addedAt(change.value) }
+                } else if !holdCatalogue(change, track) { continue }
             } else {
+                held[change.collection]?.removeValue(forKey: change.key)
                 for id in liked.keys where keyOf(id) == change.key { liked[id] = nil }
             }
             done.append(change)
@@ -580,61 +539,42 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         return done
     }
 
+    /// docs/library-sync.md, "Library songs". This device can't add songs it doesn't have (no online
+    /// catalogue), so another device's song with no copy here is held and reported back unchanged, without
+    /// a search or a "Couldn't find" entry. A removal never deletes a file here.
+    private func applySongs(_ list: [SyncChange], _ index: [String: [String]]) -> [SyncChange] {
+        var done: [SyncChange] = []
+        for change in list {
+            let here = (index[change.key] ?? []).compactMap(song)
+            if change.present {
+                if here.isEmpty, let value = change.value { held[change.collection, default: [:]][change.key] = value }
+                else { held[change.collection]?.removeValue(forKey: change.key) }
+                done.append(change)
+            } else {
+                held[change.collection]?.removeValue(forKey: change.key)
+                switch LibrarySongs.removal(here) {
+                case .absent: done.append(change)
+                case .keep: break // a file is never deleted from another device; the removal stays remembered
+                }
+            }
+        }
+        return done
+    }
+
     private func applyHiddenSongs(_ list: [SyncChange], _ index: [String: [String]]) -> [SyncChange] {
         var hidden = app.library.hiddenSongs, done: [SyncChange] = []
         for change in list {
             if change.present {
-                guard let song = resolve(change.key, LibrarySync.track(change.value), index: index, search: true) else { continue }
-                hidden.insert(song.id)
+                let track = LibrarySync.track(change.value)
+                if let song = resolve(change.key, track, index: index, search: true) { hidden.insert(song.id) }
+                else if !holdCatalogue(change, track) { continue }
             } else {
+                held[change.collection]?.removeValue(forKey: change.key)
                 hidden = hidden.filter { keyOf($0) != change.key }
             }
             done.append(change)
         }
         if hidden != app.library.hiddenSongs { app.library.hiddenSongs = hidden }
-        return done
-    }
-
-    /// docs/library-sync.md, "Library songs": a song another device has is added here as a saved stream
-    /// unless a copy is already here; a removal only ever removes a saved stream, never a file or download.
-    private func applySongs(_ list: [SyncChange], _ index: [String: [String]]) -> [SyncChange] {
-        let streams = app.musicStreams
-        var done: [SyncChange] = [], add: [String: OnlineTrack] = [:], remove: [String: OnlineTrack] = [:]
-        for change in list {
-            let here = (index[change.key] ?? []).compactMap(song)
-            if change.present {
-                if here.isEmpty {
-                    // By `sourceID` without a search; otherwise matched in the background (≤ 4 at a time).
-                    guard let found = resolve(change.key, LibrarySync.track(change.value), index: index, search: true) else { continue }
-                    if let online = streams.track(found), !streams.savedIDs.contains(online.id) { add[online.id] = online }
-                }
-                done.append(change)
-            } else {
-                switch LibrarySongs.removal(here) {
-                case .absent: done.append(change)
-                case .unsave(let ids):
-                    for id in ids { if let t = streams.tracks[id] { remove[id] = t } }
-                    done.append(change)
-                case .keep: break // a file is never deleted from another device; the removal stays remembered
-                }
-            }
-        }
-        if !add.isEmpty { streams.save(add.values.sorted { $0.id < $1.id }) }
-        if !remove.isEmpty { streams.remove(Array(remove.values)) }
-        return done
-    }
-
-    private func applyArtists(_ list: [SyncChange]) -> [SyncChange] {
-        let follows = app.artistFollows
-        var done: [SyncChange] = []
-        for change in list {
-            if change.present {
-                guard let a = change.value?["_artist"]?.object, let name = a["name"]?.string else { continue }
-                follows.followFromSync(OnlineArtist(id: a["id"]?.string ?? change.key, name: name, artwork: a.text("artwork")))
-                guard follows.contains(change.key) else { continue }
-            } else if follows.contains(change.key) { follows.unfollow(change.key) }
-            done.append(change)
-        }
         return done
     }
 
@@ -714,8 +654,12 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         var done: [SyncChange] = [], added: [Listen] = []
         let have = Set(app.library.listens.map { "\($0.songId)|\(Int64($0.at.timeIntervalSince1970 * 1000))" })
         for change in list where change.present {
-            guard let v = change.value, let at = v["playedAt"]?.long, let track = LibrarySync.track(v),
-                  let song = resolve(track.id, track, index: index, search: false) else { continue }
+            guard let v = change.value, let at = v["playedAt"]?.long, let track = LibrarySync.track(v) else { continue }
+            guard let song = resolve(track.id, track, index: index, search: false) else {
+                // A listen of an old catalogue song: nothing to count here.
+                if track.sourceID != nil { done.append(change) }
+                continue
+            }
             if !have.contains("\(song.id)|\(at)") {
                 let skipped = v["skipped"]?.bool ?? false, listened = v["listenedMs"]?.long ?? 0, duration = v["durationMs"]?.long ?? 0
                 added.append(Listen(songId: song.id, at: Date(timeIntervalSince1970: Double(at) / 1000), listenedMs: listened, durationMs: duration,
@@ -845,12 +789,21 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         var ids: [String] = [], found = Set<String>()
         for (key, value) in entries {
             let songKey = String(key[..<(key.lastIndex(of: "#") ?? key.endIndex)])
-            guard let song = resolve(songKey, LibrarySync.track(value), index: index, search: true) else { continue }
+            let track = LibrarySync.track(value)
+            guard let song = resolve(songKey, track, index: index, search: true) else {
+                if holdCatalogue(SyncChange(collection: collection, key: key, present: true, value: value), track) { found.insert(key) }
+                continue
+            }
+            held[collection]?.removeValue(forKey: key)
             ids.append(song.id); found.insert(key)
         }
+        // Entries removed on another device are no longer held here.
+        if let kept = held[collection] {
+            let present = Set(entries.map(\.key))
+            held[collection] = kept.filter { present.contains($0.key) }
+        }
         // Songs added here since the last report (unknown to sync so far) keep their place at the end.
-        let streams = app.musicStreams.tracks, downloads = downloadedIDs()
-        let local = library.playlists[i].songIds.compactMap { songID in (tracks[songID] ?? song(songID).flatMap { Self.shared($0, streams: streams, downloads: downloads) }).map { (songID, $0) } }
+        let local = library.playlists[i].songIds.compactMap { songID in (tracks[songID] ?? song(songID).flatMap { Self.shared($0) }).map { (songID, $0) } }
         for ((songID, _), key) in zip(local, LibrarySync.entryKeys(local.map(\.1))) where context.engine.item(collection, key) == nil { ids.append(songID) }
         if library.playlists[i].songIds != ids { library.playlists[i].songIds = ids; library.playlists[i].updatedAt = Date() }
         return found
@@ -873,7 +826,7 @@ final class AppLibrarySyncHost: LibrarySyncHost {
         // Only songs something still refers to.
         let library = app.library
         var used = Set(library.liked.keys).union(library.hiddenSongs).union(library.playlists.flatMap(\.songIds)).union(library.listens.map(\.songId))
-        used.formUnion(app.musicStreams.savedIDs.map { "stream:" + $0 }); used.formUnion(app.shows.resume.keys); used.formUnion(matched.values)
+        used.formUnion(app.shows.resume.keys); used.formUnion(matched.values)
         let saved = Saved(playlistIDs: playlistIDs, descriptions: descriptions, tracks: tracks.filter { used.contains($0.key) }, matched: matched,
                           held: held.mapValues { $0.mapValues { .object($0) } }, heldLocal: heldLocal, images: images)
         return { (try? JSONDecoder().decode(SyncJSON.self, from: JSONEncoder().encode(saved))) ?? .null }
@@ -892,20 +845,14 @@ struct SyncPlaylistImage: Codable, Hashable, Sendable { var file: String; var ur
 /// The `songs` collection (docs/library-sync.md, "Library songs"): what this device reports and what a
 /// removal from another device does here. Shared by the app host and the store tests.
 enum LibrarySongs {
-    /// Every music song in the library (imported files, Music app songs, downloads and saved streams,
-    /// including those added because another device has them), without podcasts, audiobooks and hidden
-    /// songs: `trackKey → {track, _addedAt}`. `known` keeps the key another device knows a song by.
-    /// Pure, so it runs off the main thread.
-    static func values(_ songs: [Song], hidden: Set<String>, known: [String: SharedTrack], streams: [String: OnlineTrack], downloads: [String: String]) -> [String: SyncObject] {
-        var out: [String: SyncObject] = [:], withSource = Set<String>()
+    /// Every music song in the library (imported files and Music app songs), without podcasts and
+    /// audiobooks; hidden songs stay in: `trackKey → {track, _addedAt}`. `known` keeps the key another
+    /// device knows a song by. Pure, so it runs off the main thread.
+    static func values(_ songs: [Song], known: [String: SharedTrack]) -> [String: SyncObject] {
+        var out: [String: SyncObject] = [:]
         out.reserveCapacity(songs.count)
-        for song in songs where !song.isSpoken && !hidden.contains(song.id) {
-            let own = AppLibrarySyncHost.shared(song, streams: streams, downloads: downloads)
-            guard var track = known[song.id] ?? own else { continue }
-            if track.sourceID == nil { track.sourceID = own?.sourceID }
-            // Two copies of one song (a file and a download): one item, preferring the one with a stream id.
-            if out[track.id] != nil && (withSource.contains(track.id) || track.sourceID == nil) { continue }
-            if track.sourceID != nil { withSource.insert(track.id) }
+        for song in songs where !song.isSpoken && !song.id.hasPrefix("stream:") {
+            guard let track = known[song.id] ?? AppLibrarySyncHost.shared(song), out[track.id] == nil else { continue }
             var value = LibrarySync.trackValue(track)
             value["_addedAt"] = .int(Int64(max(0, song.dateAdded.timeIntervalSince1970) * 1000))
             out[track.id] = value
@@ -916,16 +863,10 @@ enum LibrarySongs {
     enum Removal: Equatable {
         /// Not here: nothing to do.
         case absent
-        /// Here only as saved streams (their catalogue ids): remove them from the library.
-        case unsave([String])
-        /// A file or download is here: keep it, and don't mark the removal applied.
+        /// A copy is here: keep it, and don't mark the removal applied.
         case keep
     }
 
     /// `here`: this device's library songs with the removed key.
-    static func removal(_ here: [Song]) -> Removal {
-        if here.isEmpty { return .absent }
-        guard here.allSatisfy({ $0.id.hasPrefix("stream:") }) else { return .keep }
-        return .unsave(here.map { String($0.id.dropFirst(7)) })
-    }
+    static func removal(_ here: [Song]) -> Removal { here.isEmpty ? .absent : .keep }
 }

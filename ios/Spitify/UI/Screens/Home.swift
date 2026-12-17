@@ -97,7 +97,7 @@ struct HomeView: View {
 
     private var playlistTiles: [Tile] {
         var t = [Tile(id: "liked", title: "All Songs", subtitle: songCount(app.library.library.songs.count), song: app.library.library.songs.first) { router.go(.smart(.allSongs)) }]
-        t += app.library.playlists.map { pl in Tile(id: pl.id, title: pl.name, subtitle: songCount(pl.songIds.count), song: app.library.songs(of: pl).first, customArtKey: app.library.playlistArtworkKey(pl.id)) { router.go(.playlist(pl.id)) } }
+        t += app.library.playlists.map { pl in let songs = app.library.songs(of: pl); return Tile(id: pl.id, title: pl.name, subtitle: songCount(songs.count), song: songs.first, customArtKey: app.library.playlistArtworkKey(pl.id)) { router.go(.playlist(pl.id)) } }
         t += visibleMixes.map { m in Tile(id: m.id, title: m.title, subtitle: m.description, song: m.cover, mix: m) { router.go(.mix(m.id)) } }
         return t
     }

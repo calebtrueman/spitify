@@ -150,7 +150,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 self?.push("Playlists") { [weak self] in
                     guard let self else { return [] }
                     return self.section(self.app.library.playlists.prefix(100).map { playlist in
-                        self.item(playlist.name, detail: "\(playlist.songIds.count) songs") { [weak self] in
+                        self.item(playlist.name, detail: songCount(self.app.library.entries(of: playlist).count)) { [weak self] in
                             self?.openSongs(playlist.name) { [weak self] in
                                 guard let self else { return [] }
                                 return (self.app.library.playlists.first { $0.id == playlist.id }?.songIds ?? []).compactMap(self.app.lookup)

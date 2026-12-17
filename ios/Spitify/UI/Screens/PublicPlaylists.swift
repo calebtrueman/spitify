@@ -11,7 +11,7 @@ struct PublicPlaylistSearch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Public Spotify playlists").text(.title).foregroundStyle(p.text)
-            Text("Search by name or paste a public playlist link. Songs play from your library or the online music catalogue.").text(.bodyS).foregroundStyle(p.secondary)
+            Text("Search by name or paste a public playlist link. Songs play from your library; songs you don't have are listed so you can add them.").text(.bodyS).foregroundStyle(p.secondary)
             if loading { ProgressView("Finding playlists…") }
             if let message { Text(message).text(.bodyS).foregroundStyle(p.secondary) }
             ForEach(results) { result in
@@ -188,7 +188,7 @@ struct SharedPlaylistView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if job.finished {
                     let added = job.total - job.unmatched
-                    Text("Added \(songCount(added)) to “\(playlist.name)”." + (job.unmatched > 0 ? " \(songCount(job.unmatched)) couldn't be found." : ""))
+                    Text("Added \(songCount(added)) to “\(playlist.name)”." + (job.unmatched > 0 ? " \(songCount(job.unmatched)) aren't in your library." : ""))
                         .text(.bodyS).foregroundStyle(p.secondary)
                     if let id = job.playlistID { Button("Open playlist") { router.go(.playlist(id)) }.text(.label).tint(p.accent) }
                 } else {
@@ -333,7 +333,7 @@ struct SpotifyImportView: View {
                     Text("Preview playlist").text(.label).frame(maxWidth: .infinity).padding(.vertical, 8)
                 }.buttonStyle(.borderedProminent).tint(p.accent).disabled(!valid)
                 NavigationLink { SpotifyCodeScanView() } label: { Label("Scan a Spotify code", systemImage: "barcode.viewfinder") }.text(.label)
-                Text("Only public playlists are available. Choose Add to Your Library on the preview to rebuild it as your own playlist, using your songs or the online catalogue. Some songs may not be found.")
+                Text("Only public playlists are available. Choose Add to Your Library on the preview to rebuild it as your own playlist from the songs in your library. Songs you don't have are left out.")
                     .text(.bodyS).foregroundStyle(p.secondary)
             }.padding(20).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
         }.background(p.background).navigationTitle("Add from Spotify").navigationBarTitleDisplayMode(.inline)

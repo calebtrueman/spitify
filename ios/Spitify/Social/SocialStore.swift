@@ -235,55 +235,30 @@ final class SocialStore {
 
 @MainActor
 enum SharedSongMatch {
-    private static var pending: [String: Task<Song, Error>] = [:]
     private static var warming = Set<String>()
     static func prepare(_ playlist: SharedPlaylist, app: AppModel) {
         let key = playlist.key + ":" + String(playlist.revision)
         guard warming.insert(key).inserted else { return }
-        Task { @MainActor in
-            defer { warming.remove(key) }
-            for start in stride(from: 0, to: playlist.tracks.count, by: 4) {
-                let tracks = Array(playlist.tracks[start..<min(start + 4, playlist.tracks.count)])
-                await withTaskGroup(of: Void.self) { group in
-                    for track in tracks { group.addTask { @MainActor in _ = try? await resolve(track, app: app) } }
-                }
-            }
-        }
+        defer { warming.remove(key) }
+        for track in playlist.tracks { _ = try? match(track, app: app) }
     }
-    static func resolve(_ track: SharedTrack, app: AppModel) async throws -> Song {
-        do {
-            let song = try await resolveCopy(track, app: app)
+    /// The copy of a shared song in this library: the one chosen by hand, else the same title and artist
+    /// at about the same length. Songs this library doesn't have are reported as not found.
+    static func resolve(_ track: SharedTrack, app: AppModel) async throws -> Song { try match(track, app: app) }
+    static func match(_ track: SharedTrack, app: AppModel) throws -> Song {
+        if let song = localCopy(track, app: app) {
             PlaylistMatches.shared.found(song, for: track)
             return song
-        } catch {
-            if !Task.isCancelled { PlaylistMatches.shared.missing(track) }
-            throw error
         }
+        PlaylistMatches.shared.missing(track)
+        throw MusicSourceError.message("“\(track.title)” isn't in your library.")
     }
-    private static func resolveCopy(_ track: SharedTrack, app: AppModel) async throws -> Song {
+    static func localCopy(_ track: SharedTrack, app: AppModel) -> Song? {
         if let chosen = PlaylistMatches.shared.manual(track, app: app) { return chosen }
-
-        func same(_ title: String, _ artist: String, _ duration: Int64) -> Bool {
-            SearchMatch.fold(title) == SearchMatch.fold(track.title) && SearchMatch.fold(artist) == SearchMatch.fold(track.artist)
-            && (track.durationMs == 0 || abs(duration - track.durationMs) < 5000)
+        let title = SearchMatch.fold(track.title), artist = SearchMatch.fold(track.artist)
+        return app.library.library.songs.first { song in
+            SearchMatch.fold(song.title) == title && SearchMatch.fold(song.artist) == artist
+                && (track.durationMs == 0 || abs(song.durationMs - track.durationMs) < 5000)
         }
-        if let local = app.library.library.songs.first(where: { same($0.title, $0.artist, $0.durationMs) }) { return local }
-        if let id = track.sourceID {
-            return app.musicStreams.register(OnlineTrack(id: id, title: track.title, artist: track.artist, album: track.album, releaseID: track.releaseID ?? "", durationMs: track.durationMs, trackNumber: 0, discNumber: 1, artwork: track.artwork, playable: true))
-        }
-        if let cached = app.musicStreams.tracks.values.first(where: { same($0.title, $0.artist, $0.durationMs) }) { return MusicStreams.song(cached) }
-        if PlaylistMatches.shared.failed.contains(PlaylistMatches.key(track)) { throw MusicSourceError.message("Choose a local copy or try matching again.") }
-        let key = SearchMatch.fold(track.title) + "|" + SearchMatch.fold(track.artist) + "|" + String(track.durationMs)
-        if let task = pending[key] { return try await task.value }
-        let task = Task { @MainActor in
-            let results = (try? await MonochromeClient().search(track.title + " " + track.artist)) ?? []
-            if let match = results.first(where: { $0.playable && same($0.title, $0.artist, $0.durationMs) }) { return app.musicStreams.register(match) }
-            let seed = OnlineTrack(id: "external-" + SocialRules.hash(Data(PlaylistMatches.key(track).utf8)), title: track.title, artist: track.artist, album: track.album, releaseID: "", durationMs: track.durationMs, trackNumber: 0, discNumber: 1, artwork: track.artwork, playable: false)
-            if var alternate = try? await AudioFallback.resolve(seed) { alternate.playable = true; return app.musicStreams.register(alternate) }
-            throw MusicSourceError.message("No matching copy of “\(track.title)” was found.")
-        }
-        pending[key] = task
-        defer { pending.removeValue(forKey: key) }
-        return try await task.value
     }
 }

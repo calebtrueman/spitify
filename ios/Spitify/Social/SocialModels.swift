@@ -17,10 +17,10 @@ struct SharedTrack: Codable, Hashable, Identifiable {
         !id.isEmpty && id.count <= 160 && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 500 && !artist.isEmpty && artist.count <= 500 && album.count <= 500 && (0...86_400_000).contains(durationMs)
         && (sourceID == nil || (!sourceID!.isEmpty && sourceID!.count <= 30 && sourceID!.allSatisfy { $0 >= "0" && $0 <= "9" })) && (artwork == nil || SocialRules.publicURL(artwork!))
     }
-    @MainActor static func from(_ song: Song) -> SharedTrack {
-        let remote = MusicStreams.shared.track(song)
-        return SharedTrack(title: song.title, artist: song.artist, album: song.album, durationMs: song.durationMs,
-                           sourceID: remote.flatMap { MonochromeClient.id($0.id) }, releaseID: remote?.releaseID, artwork: song.artURL.flatMap { SocialRules.publicURL($0) ? $0 : nil })
+    /// `sourceID`/`releaseID` (the old online catalogue's ids) are still read from older apps, but never sent.
+    static func from(_ song: Song) -> SharedTrack {
+        SharedTrack(title: song.title, artist: song.artist, album: song.album, durationMs: song.durationMs,
+                    artwork: song.artURL.flatMap { SocialRules.publicURL($0) ? $0 : nil })
     }
 }
 

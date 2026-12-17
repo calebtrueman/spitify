@@ -51,7 +51,6 @@ final class FlacConversion {
                     var replacement = song
                     replacement.id = stableId("file:" + newRel); replacement.location = newRel; replacement.fileExtension = "m4a"; replacement.sizeBytes = size
                     replacements[song.id] = replacement
-                    app.musicDownloads.remapFile(from: song.location, to: newRel)
                 } catch {
                     try? FileManager.default.removeItem(at: destination)
                     skipped += 1

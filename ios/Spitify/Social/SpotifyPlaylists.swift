@@ -58,7 +58,7 @@ struct SpotifyPlaylists {
         var request = URLRequest(url: url, timeoutInterval: 25)
         request.setValue("Spitify/1.0", forHTTPHeaderField: "User-Agent")
         let (bytes, response) = try await session.bytes(for: request)
-        try MonochromeClient.check(response)
+        try HTTP.check(response)
         var data = Data()
         for try await byte in bytes {
             data.append(byte)

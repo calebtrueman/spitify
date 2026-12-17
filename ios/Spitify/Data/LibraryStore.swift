@@ -93,7 +93,7 @@ final class LibraryStore {
             let modified = values?.contentModificationDate ?? .distantPast
             let size = Int64(values?.fileSize ?? 0)
             let fileSuffix = url.pathExtension.lowercased()
-            let ext = MusicResourceLoader.audioExtension(at: url) ?? fileSuffix
+            let ext = AudioFormat.audioExtension(at: url) ?? fileSuffix
             if var c = cache[rel], c.modified == modified, c.size == size {
                 c.song.fileExtension = ext; found[rel] = c; continue
             }
@@ -162,12 +162,7 @@ final class LibraryStore {
     func rebuild() {
         let applied = rawSongs.map { apply($0) }
         books = applied.filter(\.isAudiobook)
-        let saved = MusicStreams.shared.savedSongs
-        let savedBySong = Dictionary(grouping: saved, by: Library.songMatchKey)
-        let local = applied.filter { !$0.isSpoken }.map { Library.completeAlbumDetails($0, from: savedBySong[Library.songMatchKey($0)] ?? []) }
-        let localBySong = Dictionary(grouping: local, by: Library.songMatchKey)
-        let remote = saved.filter { stream in !(localBySong[Library.songMatchKey(stream)] ?? []).contains { Library.isDownloadedCopy($0, of: stream) } }
-        library = Library.build(local + remote)
+        library = Library.build(applied.filter { !$0.isSpoken })
         onTasteInputChanged?(); onWidgetDataChanged?()
     }
 
@@ -272,10 +267,11 @@ final class LibraryStore {
     }
     func deletePlaylist(_ id: String) { playlists.removeAll { $0.id == id }; ArtCache.shared.removeCustom("playlist:" + id) }
     func songs(of p: Playlist) -> [Song] { entries(of: p).map(\.song) }
-    /// Playable entries with their position in the saved list; missing songs are skipped, so the
-    /// displayed index isn't the saved index and removals must use [raw].
+    /// Playable entries with their position in the saved list; missing songs (deleted files, and songs
+    /// saved from the old online catalogue) are skipped, so the displayed index isn't the saved index
+    /// and removals must use [raw].
     func entries(of p: Playlist) -> [(raw: Int, song: Song)] {
-        p.songIds.enumerated().compactMap { i, id in (library.songById[id] ?? MusicStreams.shared.lookup(id)).map { (i, $0) } }
+        p.songIds.enumerated().compactMap { i, id in library.songById[id].map { (i, $0) } }
     }
 
     func saveFiles(_ edit: MetadataOverride, for songs: [Song], artwork: Data? = nil) async throws {

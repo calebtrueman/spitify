@@ -70,7 +70,6 @@ struct LibraryView: View {
         .background(p.background)
         .navigationTitle("Your Library")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { NavigationLink { ArtistReleasesView() } label: { Image(systemName: "bell") }.accessibilityLabel("New releases") }
             ToolbarItem(placement: .topBarTrailing) { NavigationLink { FriendsView() } label: { Image(systemName: "person.2") }.accessibilityLabel("Friends") }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {

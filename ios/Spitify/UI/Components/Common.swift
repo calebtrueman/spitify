@@ -4,10 +4,6 @@ struct SongRow: View {
     var song: Song
     var trackNumber: Int? = nil
     var subtitle: String? = nil
-    var downloaded = false
-    /// Off when the caller draws its own download control (online album rows).
-    var showDownload = true
-    var accessory: AnyView? = nil
     var onTap: () -> Void
     var removeLabel: String? = nil
     var onRemove: (() -> Void)? = nil
@@ -19,7 +15,6 @@ struct SongRow: View {
 
     var body: some View {
         let isCurrent = app.player.current?.id == song.id
-        let download = downloadState(song, app: app)
         Button(action: { if Date() >= suppressTapUntil { Haptics.tap(); onTap() } }) {
             HStack(spacing: MediaLayout.rowSpacing) {
                 if let n = trackNumber {
@@ -34,15 +29,10 @@ struct SongRow: View {
                     }.frame(width: MediaLayout.rowArt, height: MediaLayout.rowArt)
                 }
                 MediaRowText(title: song.title, subtitle: song.playable ? (subtitle ?? "\(song.artist) • \(song.album)") : "Unsupported format (.\(song.fileExtension))",
-                             // Every row says whether the song plays offline (Spotify's green arrow).
-                             highlighted: isCurrent, badge: downloaded || download == .onDevice ? "arrow.down.circle.fill" : nil)
-                HStack(spacing: 0) {
-                    if showDownload && !downloaded { SongDownloadButton(song: song, state: download) }
-                    SongMenu(song: song, removeLabel: removeLabel, onRemove: onRemove) {
-                        IconControlLabel(symbol: "ellipsis")
-                    }.accessibilityLabel("More options for \(song.title)")
-                    if let accessory { accessory }
-                }
+                             highlighted: isCurrent)
+                SongMenu(song: song, removeLabel: removeLabel, onRemove: onRemove) {
+                    IconControlLabel(symbol: "ellipsis")
+                }.accessibilityLabel("More options for \(song.title)")
             }
             .frame(maxWidth: .infinity, minHeight: MediaLayout.rowArt, alignment: .leading)
             .padding(.horizontal, MediaLayout.inset).padding(.vertical, MediaLayout.rowPadding)
@@ -96,22 +86,14 @@ struct SongMenuItems: View {
     @Environment(AppModel.self) private var app
     @Environment(Router.self) private var router
     var body: some View {
-        if let track = app.musicStreams.track(song) {
-            Button(app.musicStreams.savedIDs.contains(track.id) ? "Remove from Library" : "Add to Library", systemImage: app.musicStreams.savedIDs.contains(track.id) ? "minus.circle" : "plus.circle") {
-                if app.musicStreams.savedIDs.contains(track.id) { app.musicStreams.remove([track]) } else { app.musicStreams.save([track]) }
-            }
-            Button("Download", systemImage: "arrow.down.circle") {
-                app.musicStreams.save([track]); Task { _ = await app.musicDownloads.enqueue([track]) }
-            }
-        }
         Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { app.player.playNext([song]) }
         Button("Add to queue", systemImage: "text.line.last.and.arrowtriangle.forward") { app.player.addToQueue([song]) }
         if !song.isSpoken {
             Button("Go to song radio", systemImage: "dot.radiowaves.left.and.right") { app.player.play(app.songRadio(song), shuffle: false, source: "\(song.title) Radio") }
             Button("Share with friends", systemImage: "square.and.arrow.up") { router.share(name: song.title, songs: [song], kind: "song", app: app) }
-            Button("Add to playlist", systemImage: "text.badge.plus") { if let track = app.musicStreams.track(song) { app.musicStreams.save([track]) }; router.addingToPlaylist = [song] }
+            Button("Add to playlist", systemImage: "text.badge.plus") { router.addingToPlaylist = [song] }
             Divider()
-            Button("Go to album", systemImage: "square.stack") { if let track = app.musicStreams.track(song) { router.go(.catalogAlbum(OnlineAlbum(id: track.releaseID, title: track.album, artist: track.albumArtist ?? track.primaryArtist, artwork: track.artwork))) } else { router.go(.album(song.albumKey)) } }
+            Button("Go to album", systemImage: "square.stack") { router.go(.album(song.albumKey)) }
             if song.creditedArtists.count > 1 {
                 Menu("Go to artist", systemImage: "person") {
                     ForEach(song.creditedArtists, id: \.self) { name in Button(name) { router.go(.artist(name)) } }
@@ -255,7 +237,7 @@ struct PlaylistButton: View {
     var song: Song
     @Environment(Router.self) private var router
     var body: some View {
-        Button { if let track = app.musicStreams.track(song) { app.musicStreams.save([track]) }; router.addingToPlaylist = [song] } label: {
+        Button { router.addingToPlaylist = [song] } label: {
             Image(systemName: "text.badge.plus").font(.system(size: 22, weight: .semibold)).frame(width: 44, height: 44)
         }.accessibilityLabel("Add to playlist")
     }

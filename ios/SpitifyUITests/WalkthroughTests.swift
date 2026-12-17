@@ -241,58 +241,6 @@ final class Release110LayoutTests: XCTestCase {
     }
 }
 
-final class IntegratedAlbumTests: XCTestCase {
-    func testSearchOpensAlbumPageWithQuietDownloadControls() {
-        let app = XCUIApplication(); app.launch()
-        app.tabBars.buttons["Search"].tap()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("Beatles Love")
-        app.buttons["Albums"].tap()
-        let album = app.buttons["catalog-album:166082371098722304"]
-        XCTAssertTrue(album.waitForExistence(timeout: 25)); album.tap()
-        let download = app.buttons["Download album"]
-        XCTAssertTrue(download.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["Play"].firstMatch.isEnabled)
-        let addButton = app.buttons["Add to Library"]
-        if addButton.exists { addButton.tap() }
-        let remove = app.buttons["Remove from Library"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 5)); remove.tap()
-        XCTAssertTrue(app.buttons["Add to Library"].waitForExistence(timeout: 5))
-        XCTAssertTrue(download.exists)
-        XCTAssertFalse(app.buttons["Done"].exists)
-        XCTAssertFalse(app.staticTexts["Downloads"].exists)
-        XCTAssertFalse(app.staticTexts["Checking audio…"].exists)
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.isHittable); XCTAssertGreaterThanOrEqual(back.frame.minY, 47)
-        let first = app.buttons["Download Get Back"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5)); first.tap()
-        let cancel = app.buttons["Cancel download"].firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Queued"].exists)
-        XCTAssertFalse(app.staticTexts["Retrying automatically"].exists)
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Integrated album with download circle"; shot.lifetime = .keepAlways; add(shot)
-        cancel.tap()
-    }
-}
-
-final class PartialAlbumTests: XCTestCase {
-    func testSavedSongAndMissingSongsShareTheAlbumPage() {
-        let app = XCUIApplication(); app.launch()
-        app.tabBars.buttons["Search"].tap()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("Beatles Love")
-        app.buttons["Albums"].tap()
-        let album = app.buttons["catalog-album:166082371098722304"]
-        XCTAssertTrue(album.waitForExistence(timeout: 30)); album.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Because' AND label CONTAINS 'Downloaded'")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 20)); XCTAssertTrue(saved.isEnabled)
-        XCTAssertTrue(app.buttons["Download Get Back"].exists)
-        XCTAssertFalse(app.buttons["Download Because"].exists)
-        XCTAssertTrue(app.buttons["Play"].firstMatch.isEnabled)
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Saved and missing songs together"; shot.lifetime = .keepAlways; add(shot)
-    }
-}
-
 final class PlayerCollapseTests: XCTestCase {
     func testDownwardSwipeOverArtworkCollapsesAndKeepsPlaying() {
         let app = XCUIApplication(); app.launch()
