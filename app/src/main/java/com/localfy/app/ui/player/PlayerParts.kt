@@ -295,7 +295,7 @@ fun ArtPager(modifier: Modifier = Modifier, cornerRadius: Dp = 10.dp) {
         snapshotFlow { pager.settledPage }.distinctUntilChanged().drop(1).collect { page ->
             if (page != app.player.state.value.currentIndex) {
                 haptics(HapticFeedbackType.GestureEnd)
-                app.player.skipTo(page)
+                app.player.skipTo(page, app.player.state.value.queue.getOrNull(page))
             }
         }
     }
