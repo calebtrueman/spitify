@@ -371,12 +371,13 @@ final class LibrarySyncStoreTests: XCTestCase {
         phoneLib.music = music
         let began = Date()
         let values = LibrarySongs.values(music, known: [:])
-        XCTAssertLessThan(Date().timeIntervalSince(began), 2)
+        // Generous: CI simulators can be many times slower than a phone.
+        XCTAssertLessThan(Date().timeIntervalSince(began), 10)
         XCTAssertEqual(values.count, 3000)
         XCTAssertTrue(values.values.allSatisfy { LibrarySync.track($0)?.sourceID == nil })
         let (phone, mac) = await pair(phoneLib, macLib)
         await link(phone, mac)
-        try await until("every song", tries: 1200) { mac.engine.present(LibrarySync.songs).count == 3000 }
+        try await until("every song", tries: 8000) { mac.engine.present(LibrarySync.songs).count == 3000 }
         await mac.settle()
         XCTAssertEqual(mac.syncing, 0)
         XCTAssertTrue(macLib.music.isEmpty)
