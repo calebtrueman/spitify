@@ -79,6 +79,7 @@ class LibrarySyncRepositoryTest {
         override val topics = setOf(LIKED, PLAYLISTS, PROGRESS, SONGS)
         override fun remoteStats(byDevice: Map<String, Map<String, JSONObject>>) { remote = byDevice }
         override suspend fun localHistory() = emptyList<Pair<String, JSONObject>>()
+        override fun streamOnly(track: SharedTrack) = track.sourceID != null
 
         override suspend fun snapshot(topic: String): Map<String, Map<String, JSONObject>>? = when (topic) {
             LIKED -> if (!loaded) null else mapOf(LIKED to liked.mapValues { JSONObject(it.value.toString()) })
@@ -283,6 +284,23 @@ class LibrarySyncRepositoryTest {
         assertTrue(key("Rare") in mac.library.liked)
         assertTrue(mac.repo.status.value.unmatched.isEmpty())
         assertFalse(mac.repo.status.value.syncing > 0)
+    }
+
+    @Test fun onlineCatalogueSongsMissingHereStayPendingButAreNotListed() = test {
+        val bus = Bus()
+        val phone = device(bus, a, "Common", "Streamed"); val mac = device(bus, b, "Common")
+        // The phone liked a song it only had as a catalogue stream (it carries the catalogue id).
+        phone.library.liked += liked("Common")
+        phone.library.liked[key("Streamed")] = LibrarySync.trackValue(song("Streamed").copy(sourceID = "12345")).put("_addedAt", 1)
+        link(phone, mac)
+        assertEquals(setOf(key("Common")), mac.library.liked.keys)
+        assertTrue(mac.repo.status.value.unmatched.isEmpty())
+        // Still the phone's: not removed anywhere.
+        mac.repo.changed(LIKED); settle()
+        assertTrue(key("Streamed") in phone.library.liked)
+        // A file of it turns up here later: it's found then.
+        mac.library.songs += key("Streamed"); mac.repo.libraryChanged(); settle()
+        assertTrue(key("Streamed") in mac.library.liked)
     }
 
     @Test fun stateSurvivesARestart() = test {

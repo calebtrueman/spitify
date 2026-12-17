@@ -75,7 +75,7 @@ class AndroidDevices(private val app: LocalfyApp) : DeviceLink, DeviceHost {
     private fun track(song: Song): SharedTrack {
         tracks[song.id]?.let { return it }
         if (tracks.size > 600) tracks.keys.take(300).toList().forEach(tracks::remove)
-        return DeviceSync.tidy(SharedTrack.from(song, app.musicStreams.track(song))).also { tracks[song.id] = it }
+        return DeviceSync.tidy(song.toSharedTrack()).also { tracks[song.id] = it }
     }
 
     override fun isPlaying() = app.player.state.value.playWhenReady

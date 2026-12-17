@@ -140,8 +140,8 @@ fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = Pad
                 song = song,
                 isCurrent = false,
                 playing = false,
-                onClick = { app.player.skipTo(queueIndex) },
-                onRemove = { app.player.removeAt(queueIndex) },
+                onClick = { app.player.skipTo(queueIndex, song.id) },
+                onRemove = { app.player.removeAt(queueIndex, song.id) },
                 modifier = Modifier
                     .animateItem()
                     .zIndex(if (dragging) 1f else 0f)
@@ -156,7 +156,7 @@ fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = Pad
                             val steps = (dragOffset / rowPx).roundToInt()
                             val group = upNext.indices.filter { queueGroup(upNext[it].first) == queueGroup(queueIndex) }
                             val target = if (group.isEmpty()) pos else (pos + steps).coerceIn(group.first(), group.last())
-                            if (target != pos && target in upNext.indices) app.player.move(queueIndex, upNext[target].first)
+                            if (target != pos && target in upNext.indices) app.player.move(queueIndex, upNext[target].first, song.id)
                             dragIndex = -1; dragOffset = 0f
                         },
                         onDragCancel = { dragIndex = -1; dragOffset = 0f },
@@ -355,7 +355,7 @@ private fun UpNextCard(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     CardShell("Next in queue", modifier, "Open queue", onOpen) {
         if (next.isEmpty()) Text("End of the queue.", color = LocalfyColors.TextSecondary)
         next.forEach { (i, s) ->
-            Row(Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { app.player.skipTo(i) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { app.player.skipTo(i, s.id) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(s.artKey, Modifier.size(44.dp), RoundedCornerShape(6.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -604,7 +604,7 @@ fun TabletopPlayer(posture: FoldPosture, onExit: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(upNext, key = { _, (i, s) -> "$i-${s.id}" }) { _, (i, s) ->
-                            Column(Modifier.width(88.dp).pressable { app.player.skipTo(i) }) {
+                            Column(Modifier.width(88.dp).pressable { app.player.skipTo(i, s.id) }) {
                                 Artwork(s.artKey, Modifier.size(88.dp), RoundedCornerShape(8.dp))
                                 Text(s.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

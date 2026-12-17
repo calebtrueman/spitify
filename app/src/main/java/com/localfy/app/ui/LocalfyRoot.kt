@@ -184,7 +184,7 @@ fun LocalfyRoot(activity: Activity) {
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(incomingLink) { incomingLink?.let {
         if (it == "widget-route:player") playerExpanded = true
-        else nav.navigate(if (it == "releases") "releases" else if (it.startsWith("widget-route:")) it.removePrefix("widget-route:") else "incoming/" + android.net.Uri.encode(it))
+        else nav.navigate(if (it.startsWith("widget-route:")) it.removePrefix("widget-route:") else "incoming/" + android.net.Uri.encode(it))
         container.incomingSocialLink.value = null
     } }
     var sheet by remember { mutableFloatStateOf(0f) }
@@ -359,17 +359,12 @@ fun LocalfyRoot(activity: Activity) {
                             composable(Routes.ALBUM, listOf(navArgument("id") { type = NavType.LongType })) {
                                 AlbumScreen(it.arguments!!.getLong("id"))
                             }
-                            composable(Routes.CATALOG_ALBUM) { com.localfy.app.ui.screens.CatalogPage(it.arguments?.getString("album").orEmpty(), false) }
-                            composable(Routes.CATALOG_SONG) { com.localfy.app.ui.screens.CatalogPage(it.arguments?.getString("track").orEmpty(), true) }
-                            composable("artist-online/{name}") { com.localfy.app.ui.screens.ArtistLandingScreen(it.arguments?.getString("name").orEmpty()) }
-                            composable(Routes.ONLINE_ARTIST) { com.localfy.app.ui.screens.OnlineArtistScreen(it.arguments?.getString("artist").orEmpty()) }
                             composable("spotify-code") { com.localfy.app.ui.screens.SpotifyCodeScanScreen() }
                             composable("spotify-item/{kind}/{id}") { com.localfy.app.ui.screens.SpotifyScannedItemScreen(it.arguments?.getString("kind").orEmpty(), it.arguments?.getString("id").orEmpty()) }
                             composable("spotify-import") { com.localfy.app.ui.screens.SpotifyImportScreen() }
                             composable(Routes.SPOTIFY_PLAYLIST) { com.localfy.app.ui.screens.PublicPlaylistScreen(it.arguments?.getString("id").orEmpty(), false) }
                             composable(Routes.SHARED_PLAYLIST) { com.localfy.app.ui.screens.PublicPlaylistScreen(it.arguments?.getString("key").orEmpty(), true) }
                             composable("rooms") { com.localfy.app.ui.screens.RoomsScreen() }
-                            composable("releases") { com.localfy.app.ui.screens.ArtistReleasesScreen() }
                             composable("incoming/{link}") { com.localfy.app.ui.screens.IncomingShareScreen(it.arguments?.getString("link").orEmpty()) }
                             composable("friend/{person}") { com.localfy.app.ui.screens.FriendProfileScreen(it.arguments?.getString("person").orEmpty()) }
                             composable("hidden-artists") { com.localfy.app.ui.screens.HiddenArtistsScreen() }
@@ -391,7 +386,7 @@ fun LocalfyRoot(activity: Activity) {
                         // Collection pages draw their own pinned bar; everything else gets a status-bar scrim.
                         if (route in listOf(Routes.HOME, Routes.SEARCH, Routes.LIBRARY, Routes.STATS,
                                 Routes.SETTINGS, Routes.APPEARANCE, Routes.EQUALIZER, Routes.PODCASTS,
-                                Routes.BOOKS, Routes.PROFILE, Routes.FRIENDS, "rooms", "releases")) {
+                                Routes.BOOKS, Routes.PROFILE, Routes.FRIENDS, "rooms")) {
                             StatusBarScrim()
                         }
                     }

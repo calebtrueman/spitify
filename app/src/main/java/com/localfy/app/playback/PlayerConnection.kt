@@ -155,6 +155,7 @@ class PlayerConnection(
             controller = c
             connecting = false
             c.addListener(listener)
+            if (c.shuffleModeEnabled) useOwnShuffle(c)
             if (c.mediaItemCount == 0) restoreQueue(c)
             applySkipSilence()
             publish()
@@ -177,6 +178,7 @@ class PlayerConnection(
             // Streams fire loading/buffering events constantly; only walk the queue when it changed.
             publish(queueChanged = events.contains(Player.EVENT_TIMELINE_CHANGED))
             if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) _seeks.value += 1
+            if (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) && player.shuffleModeEnabled) controller?.let(::useOwnShuffle)
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) saveQueue()
             if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) {
                 saveQueue()
@@ -192,7 +194,7 @@ class PlayerConnection(
                 if (error.errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
                     "Can't play “$title”" + (ext?.let { " ($it isn't supported)" } ?: "") + " — skipping"
                 else if (error.errorCode in PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED..PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-                    "No connection. Downloads can play offline."
+                    "No connection. Your own music still plays offline."
                 else "Couldn't play “$title”",
             )
         }
@@ -267,7 +269,7 @@ class PlayerConnection(
         // Rebuild when the queue changed, or whenever the cached list disagrees with what's playing.
         val stale = _state.value.queue.getOrNull(c.currentMediaItemIndex)?.toString() != c.currentMediaItem?.mediaId
         val ids = if (queueChanged || stale || _state.value.queue.size != c.mediaItemCount) {
-            (0 until c.mediaItemCount).mapNotNull { c.getMediaItemAt(it).mediaId.toLongOrNull() }
+            QueueOrder.ids((0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId })
         } else _state.value.queue
         _state.value = _state.value.copy(
             connected = true,
@@ -388,11 +390,20 @@ class PlayerConnection(
         c.seekTo(target); _position.value = target
     }
 
+    /** Right after the playing song, ahead of songs added earlier: the latest "Play next" plays first. */
     fun playNext(songs: List<Song>) {
-        val c = controller ?: return
-        if (c.mediaItemCount == 0) return playSongs(songs)
+        val c = controller ?: run { _messages.tryEmit("Player is connecting. Please try again."); return }
         val usable = songs.filter { it.playable }
-        c.addMediaItems(c.currentMediaItemIndex + 1, usable.map { it.toMediaItem().asManualQueueItem() })
+        if (usable.isEmpty()) { if (songs.isNotEmpty()) _messages.tryEmit("These files aren't supported"); return }
+        if (c.mediaItemCount == 0) return playSongs(usable)
+        insertManual(c, c.currentMediaItemIndex + 1, usable)
+    }
+
+    /** Inserts songs you added; if the queue had already finished, playback carries on with them. */
+    private fun insertManual(c: MediaController, index: Int, songs: List<Song>) {
+        val ended = c.playbackState == Player.STATE_ENDED
+        c.addMediaItems(index, songs.map { it.toMediaItem().asManualQueueItem() })
+        if (ended) { c.seekTo(index, 0); c.prepare(); c.play() }
         saveQueue()
     }
 
@@ -403,10 +414,8 @@ class PlayerConnection(
         if (usable.isEmpty()) { _messages.tryEmit("These files aren't supported"); return false }
         if (c.mediaItemCount == 0) playSongs(usable)
         else {
-            val insertion = ((c.currentMediaItemIndex + 1 until c.mediaItemCount)
-                .lastOrNull { c.getMediaItemAt(it).isManualQueueItem() } ?: c.currentMediaItemIndex) + 1
-            c.addMediaItems(insertion, usable.map { it.toMediaItem().asManualQueueItem() })
-            saveQueue()
+            val insertion = QueueOrder.addToQueueIndex(c.currentMediaItemIndex, (0 until c.mediaItemCount).map { c.getMediaItemAt(it).isManualQueueItem() })
+            insertManual(c, insertion, usable)
         }
         val count = usable.size
         val skipped = songs.size - count
@@ -418,7 +427,7 @@ class PlayerConnection(
     fun appendFromSource(songs: List<Song>) {
         val c = controller ?: return
         sourceSongs = (sourceSongs + songs).distinctBy { it.id }
-        val insertion = (c.currentMediaItemIndex + 1 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).isAutoplayItem() } ?: c.mediaItemCount
+        val insertion = QueueOrder.appendFromSourceIndex(c.currentMediaItemIndex, (0 until c.mediaItemCount).map { c.getMediaItemAt(it).isAutoplayItem() })
         c.addMediaItems(insertion, songs.filter { it.playable }.map { it.toMediaItem() })
         saveQueue()
     }
@@ -438,7 +447,8 @@ class PlayerConnection(
         val c = controller ?: return
         if (c.isPlaying) c.pause() else {
             if (c.playbackState == Player.STATE_IDLE) c.prepare()
-            if (c.playbackState == Player.STATE_ENDED) c.seekTo(c.currentMediaItemIndex, 0)
+            // Finished: carry on with anything queued after it, else play it again.
+            if (c.playbackState == Player.STATE_ENDED) { if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekTo(c.currentMediaItemIndex, 0) }
             c.play()
         }
     }
@@ -453,25 +463,36 @@ class PlayerConnection(
 
     fun seekTo(ms: Long) { controller?.seekTo(ms); _position.value = ms }
 
-    fun skipTo(index: Int) {
+    /** The player index a queue row meant: [songId] is the song that row showed (null: trust [index]). */
+    private fun locate(c: MediaController, index: Int, songId: Long?): Int? =
+        QueueOrder.locate(QueueOrder.ids((0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }), index, songId)
+
+    fun skipTo(index: Int, songId: Long? = null) {
         val c = controller ?: return
-        if (index in 0 until c.mediaItemCount) { c.seekTo(index, 0); c.play() }
+        val at = locate(c, index, songId) ?: return
+        c.seekTo(at, 0)
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
     }
 
-    fun removeAt(index: Int) {
+    fun removeAt(index: Int, songId: Long? = null) {
         val c = controller ?: return
-        if (index !in 0 until c.mediaItemCount) return
-        val id = c.getMediaItemAt(index).mediaId.toLongOrNull()
-        val manual = c.getMediaItemAt(index).isManualQueueItem()
-        c.removeMediaItem(index)
+        val at = locate(c, index, songId) ?: return
+        val item = c.getMediaItemAt(at)
+        val id = item.mediaId.toLongOrNull()
+        val manual = item.isManualQueueItem() || item.isAutoplayItem()
+        c.removeMediaItem(at)
         if (id != null && !manual) unshuffledOrder = unshuffledOrder?.let { it - id }
         saveQueue()
     }
 
-    fun move(from: Int, to: Int) {
+    /** Moves the row showing [songId] at [from] to where the row at [to] is. */
+    fun move(from: Int, to: Int, songId: Long? = null) {
         val c = controller ?: return
-        if (from == to || from !in 0 until c.mediaItemCount || to !in 0 until c.mediaItemCount) return
-        c.moveMediaItem(from, to)
+        val at = locate(c, from, songId) ?: return
+        val target = to + (at - from)
+        if (at == target || target !in 0 until c.mediaItemCount) return
+        c.moveMediaItem(at, target)
         saveQueue()
     }
 
@@ -508,30 +529,18 @@ class PlayerConnection(
         removeAutoplayItems()
         val enable = !_state.value.shuffle
         setShuffleFlag(enable)
-        if (c.mediaItemCount < 2) return
+        if (c.mediaItemCount < 2) { if (!enable) unshuffledOrder = null; return }
         val cur = c.currentMediaItemIndex
-        val currentItem = c.getMediaItemAt(cur)
         val all = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }
-        val manual = all.drop(cur + 1).filter { it.isManualQueueItem() }
-        val background = all.filterIndexed { i, item -> i != cur && !item.isManualQueueItem() }
-        val before: List<MediaItem>
-        val after: List<MediaItem>
-        if (enable) {
-            unshuffledOrder = all.filter { !it.isManualQueueItem() }.mapNotNull { it.mediaId.toLongOrNull() }
-            before = emptyList()
-            after = manual + background.shuffled()
-        } else {
-            // Remove one occurrence at a time: an album or playlist can repeat a song.
-            val remaining = (background + if (currentItem.isManualQueueItem()) emptyList() else listOf(currentItem)).toMutableList()
-            val restored = unshuffledOrder.orEmpty().mapNotNull { id ->
-                val i = remaining.indexOfFirst { it.mediaId == id.toString() }
-                if (i < 0) null else remaining.removeAt(i)
-            } + remaining
-            val current = if (currentItem.isManualQueueItem()) -1 else restored.indexOf(currentItem)
-            before = if (current < 0) emptyList() else restored.take(current)
-            after = manual + if (current < 0) restored else restored.drop(current + 1)
-            unshuffledOrder = null
-        }
+        val plan = QueueOrder.reorder(
+            ids = QueueOrder.ids(all.map { it.mediaId }), current = cur,
+            manual = all.indices.filter { all[it].isManualQueueItem() }.toSet(),
+            autoplay = all.indices.filter { all[it].isAutoplayItem() }.toSet(),
+            enable = enable, unshuffled = unshuffledOrder,
+        )
+        unshuffledOrder = plan.unshuffled
+        val before = plan.before.map(all::get)
+        val after = plan.after.map(all::get)
         // Keep the playing item in place while replacing the items around it.
         if (cur + 1 < c.mediaItemCount) c.removeMediaItems(cur + 1, c.mediaItemCount)
         if (cur > 0) c.removeMediaItems(0, cur)
@@ -625,13 +634,6 @@ class PlayerConnection(
             val library = repo.library.value.songs
             var pool = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 (app.taste.songRadio(seed) + sources + library).filter(::allowed).distinctBy { it.id }
-            }
-            // A single streamed song should also become a station, without saving picks to the library.
-            if (pool.size < 4 && seed.isStream) {
-                val online = try { withTimeoutOrNull(12_000) { com.localfy.app.data.music.Monochrome.search(seed.primaryArtist) }.orEmpty() }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { emptyList() }
-                pool = (pool + online.filter { it.playable }.map { app.musicStreams.register(it) }).filter(::allowed).distinctBy { it.id }
             }
             if (version != queueVersion || controller !== c || !state.value.autoplay || clearedUpNext ||
                 roomSpeed != null || c.repeatMode != Player.REPEAT_MODE_OFF || _sleepTimer.value == SleepTimer.EndOfTrack) return@launch
@@ -738,21 +740,39 @@ class PlayerConnection(
     }
 
     private suspend fun restoreQueue(c: MediaController) {
-        val ids = prefs.getString(KEY_QUEUE, null)?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
+        val saved = prefs.getString(KEY_QUEUE, null)?.split(',').orEmpty()
+        val ids = saved.mapNotNull { it.toLongOrNull() }
         if (ids.isEmpty()) return
-        if (ids.any { it >= 0 }) withTimeoutOrNull(5_000) { repo.library.first { !it.isEmpty } }
-        if (ids.any { it < 0 && resolve(it) == null }) withTimeoutOrNull(3_000) { podcasts.episodeSongs.first { it.isNotEmpty() } }
+        val version = queueVersion
+        if (ids.any { it >= 0 }) {
+            // A big library takes a while to scan on a cold start; restoring before it's read would drop the whole queue.
+            withTimeoutOrNull(30_000) { repo.loaded.first { it } }
+            if (repo.rawSongs.value.isNotEmpty()) withTimeoutOrNull(5_000) { repo.library.first { !it.isEmpty } }
+        }
+        if (ids.any { it < 0 && !isLegacyStreamId(it) && resolve(it) == null }) withTimeoutOrNull(3_000) { podcasts.episodeSongs.first { it.isNotEmpty() } }
+        // Something started playing meanwhile (a tap in the app, the car, a headset button): keep it.
+        if (controller !== c || c.mediaItemCount > 0 || queueVersion != version) return
         val manual = prefs.getString(KEY_MANUAL, null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty().toSet()
         val autoplayItems = prefs.getString(KEY_AUTOPLAY_ITEMS, null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty().toSet()
-        val restored = ids.mapIndexedNotNull { i, id -> resolve(id)?.let { i to it } }
-        val songs = restored.map { it.second }
-        if (songs.isEmpty()) return
-        val savedIndex = prefs.getInt(KEY_INDEX, 0)
-        val index = restored.indexOfFirst { it.first >= savedIndex }.let { if (it < 0) restored.lastIndex else it }
-        sourceSongs = restored.filter { it.first !in autoplayItems && it.first !in manual }.map { it.second }
-        c.setMediaItems(restored.map { (i, song) -> song.toMediaItem().let { if (i in manual) it.asManualQueueItem() else if (i in autoplayItems) it.asAutoplayItem() else it } }, index, prefs.getLong(KEY_POSITION, 0))
+        val restored = QueueOrder.restore(saved, prefs.getInt(KEY_INDEX, 0), resolve) ?: return
+        sourceSongs = restored.items.filter { it.first !in autoplayItems && it.first !in manual }.map { it.second }
+        // The shuffle "off" order may name songs that are gone; they're simply skipped when it's applied.
+        c.setMediaItems(
+            restored.items.map { (i, song) -> song.toMediaItem().let { if (i in manual) it.asManualQueueItem() else if (i in autoplayItems) it.asAutoplayItem() else it } },
+            restored.startIndex, if (restored.keepPosition) prefs.getLong(KEY_POSITION, 0) else 0,
+        )
         c.repeatMode = prefs.getInt(KEY_REPEAT, Player.REPEAT_MODE_OFF)
         c.prepare()
+    }
+
+    /**
+     * The phone has its own shuffle (it rewrites the real queue, keeping songs you added next). A car,
+     * watch or headset can still switch on the player's built-in shuffle, which plays the queue in a
+     * hidden random order, added songs included: switch that off and use ours instead.
+     */
+    private fun useOwnShuffle(c: MediaController) {
+        c.shuffleModeEnabled = false
+        if (!_state.value.shuffle) toggleShuffle()
     }
 
     companion object {
@@ -805,6 +825,9 @@ private fun MediaItem.isManualQueueItem() = mediaMetadata.extras?.getBoolean(MAN
 internal fun MediaItem.asManualQueueItem(): MediaItem = buildUpon().setMediaMetadata(
     mediaMetadata.buildUpon().setExtras(Bundle(mediaMetadata.extras ?: Bundle()).apply { putBoolean(MANUAL_QUEUE_ITEM, true) }).build(),
 ).build()
+
+/** Songs once saved from the removed online catalogue had ids from a hash, far below podcast episode ids. */
+internal fun isLegacyStreamId(id: Long) = id <= -(1L shl 62)
 
 private const val AUTOPLAY_ITEM = "spitify.autoplay"
 private fun MediaItem.isAutoplayItem() = mediaMetadata.extras?.getBoolean(AUTOPLAY_ITEM) == true

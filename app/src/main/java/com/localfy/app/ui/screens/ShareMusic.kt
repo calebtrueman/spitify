@@ -17,7 +17,7 @@ fun ShareMusicButton(name: String, songs: List<Song>, kind: String = "playlist")
     val app = context.applicationContext as LocalfyApp
     val actions = LocalApp.current
     IconButton(enabled = songs.isNotEmpty(), onClick = {
-        runCatching { val playlist = app.social.create(name, songs, app.musicStreams, kind); actions.navigate(Routes.sharedPlaylist(playlist.key)) }
+        runCatching { val playlist = app.social.create(name, songs, kind); actions.navigate(Routes.sharedPlaylist(playlist.key)) }
             .onFailure { android.widget.Toast.makeText(context, it.message, android.widget.Toast.LENGTH_LONG).show() }
     }) { Icon(Icons.Rounded.Share, "Share with friends") }
 }

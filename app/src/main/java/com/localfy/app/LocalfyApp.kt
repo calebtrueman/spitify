@@ -35,8 +35,9 @@ class LocalfyApp : Application(), SingletonImageLoader.Factory {
         appScope.launch {
             try { lockScreenArt.restore() } finally { lockScreenArtReady.complete(Unit) }
             com.localfy.app.data.meta.FileTags.recover(this@LocalfyApp)
-            musicDownloads.start()
         }
+        // Online streaming was removed: free the up-to-1 GB listening cache it left behind.
+        appScope.launch(Dispatchers.IO) { runCatching { java.io.File(cacheDir, "listening").takeIf { it.exists() }?.deleteRecursively() } }
         // Spotify imports kept as shared playlists by older versions become library playlists (once).
         spotifyImports.migrateOnce()
     }
@@ -61,8 +62,6 @@ class LocalfyApp : Application(), SingletonImageLoader.Factory {
     val profiles by lazy { com.localfy.app.data.taste.ProfileRepository(this, appScope) }
     val taste by lazy { com.localfy.app.data.taste.TasteRepository(this, database, appScope, library, profiles).also { it.start() } }
     val podcasts by lazy { PodcastRepository(this, database, appScope) }
-    val musicStreams by lazy { com.localfy.app.data.music.MusicStreams(this) }
-    val artistFollows by lazy { com.localfy.app.data.music.ArtistFollows(this) }
     val rooms by lazy { com.localfy.app.data.social.ListeningRooms(this) }
     val social by lazy { com.localfy.app.data.social.SocialRepository(this, appScope) }
     /** "Add from Spotify": Spotify playlists rebuilt as library playlists. */
@@ -75,11 +74,13 @@ class LocalfyApp : Application(), SingletonImageLoader.Factory {
     val librarySync by lazy { com.localfy.app.data.sync.AndroidLibrarySync(this).also { librarySyncCreated = it } }
     val librarySyncIfStarted get() = librarySyncCreated
     val flacConversion by lazy { com.localfy.app.data.music.FlacConversion(this, database, appScope) }
-    val musicDownloads by lazy { com.localfy.app.data.music.MusicDownloads(this, database, appScope) }
 
-    /** Resolves any queue id: MediaStore songs, local podcast files, or podcast episodes (negative ids). */
+    /**
+     * Resolves any queue id: MediaStore songs, local podcast files, or podcast episodes (negative ids).
+     * Songs once saved from the removed online catalogue resolve to nothing, so they drop out everywhere.
+     */
     fun resolve(id: Long): com.localfy.app.data.Song? =
-        if (id < 0) musicStreams.lookup(id) ?: podcasts.episodeSongs.value[id]
+        if (id < 0) podcasts.episodeSongs.value[id]
         else library.library.value.songById[id] ?: library.localPodcasts.value.firstOrNull { it.id == id }
             ?: library.localBooks.value.firstOrNull { it.id == id }
 

@@ -70,8 +70,8 @@ class SocialRepository(private val context: Context, private val scope: Coroutin
         check(state.playlists.size < 500 || playlist.key in state.playlists) { "Your shared playlist library is full." }
         state.playlists[playlist.key] = playlist; persist()
     }
-    fun create(name: String, songs: List<com.localfy.app.data.Song>, streams: com.localfy.app.data.music.MusicStreams, kind: String = "playlist"): SharedPlaylist {
-        val playlist = SharedPlaylist(owner = publicKey, name = name, image = songs.firstOrNull()?.artUrl?.takeIf(SocialRules::publicURL), kind = kind, tracks = songs.map { SharedTrack.from(it, streams.track(it)) })
+    fun create(name: String, songs: List<com.localfy.app.data.Song>, kind: String = "playlist"): SharedPlaylist {
+        val playlist = SharedPlaylist(owner = publicKey, name = name, image = songs.firstOrNull()?.artUrl?.takeIf(SocialRules::publicURL), kind = kind, tracks = songs.map { it.toSharedTrack() })
         save(playlist); return playlist
     }
     fun copy(playlist: SharedPlaylist): SharedPlaylist {

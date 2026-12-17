@@ -398,7 +398,15 @@ fun buildPlayer(context: android.content.Context, extraAudioProcessors: Array<an
             .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true),
         androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context, LocalfyExtractors)
-            .setDataSourceFactory(com.localfy.app.data.music.ListeningCache.factory(context)),
+            .setDataSourceFactory(
+                // Files and content:// URIs, plus podcast episodes streamed over HTTP.
+                androidx.media3.datasource.DefaultDataSource.Factory(
+                    context,
+                    androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                        .setAllowCrossProtocolRedirects(true) // podcast hosts and analytics prefixes redirect http -> https
+                        .setUserAgent("Spitify/1.0 (Android)"),
+                ),
+            ),
     ).setLoadControl(
         // Start as soon as half a second is buffered, like the iPhone app (the default waits for
         // 2.5 s, which on a lossless stream is a long, visible pause after tapping a song).

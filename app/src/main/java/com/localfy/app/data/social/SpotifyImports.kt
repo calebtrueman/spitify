@@ -3,7 +3,6 @@ package com.localfy.app.data.social
 import com.localfy.app.LocalfyApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -15,8 +14,8 @@ import org.json.JSONObject
 
 /**
  * "Add from Spotify" on this phone: the playlist becomes an ordinary library playlist (Room), which
- * library sync then shares like any other. Matching and downloads run off the main thread; imports
- * live in the app scope, so leaving the screen doesn't stop one.
+ * library sync then shares like any other. Songs are matched against the music on this device; the
+ * import lives in the app scope, so leaving the screen doesn't stop one.
  */
 class SpotifyImports(private val app: LocalfyApp) {
     private val prefs by lazy { app.getSharedPreferences("spotify_imports", 0) }
@@ -29,8 +28,8 @@ class SpotifyImports(private val app: LocalfyApp) {
             error != null -> error
             result != null -> "Added “$name” to Your Library." + when (result.missing) {
                 0 -> ""
-                1 -> " 1 song couldn't be found."
-                else -> " ${result.missing} songs couldn't be found."
+                1 -> " 1 song isn't on this device."
+                else -> " ${result.missing} songs aren't on this device."
             }
             done == 0 && total > 0 -> "Matching songs…"
             else -> "Matching $done of $total…"
@@ -62,9 +61,6 @@ class SpotifyImports(private val app: LocalfyApp) {
         }
 
         override suspend fun setSongs(playlistId: Long, songIds: List<Long>) {
-            // A stream in a playlist is in the library too, as when you add one by hand.
-            val streams = withContext(Dispatchers.Default) { songIds.filter { it < 0 }.distinct().mapNotNull { id -> app.musicStreams.lookup(id)?.let(app.musicStreams::track) } }
-            if (streams.isNotEmpty()) withContext(Dispatchers.IO) { app.musicStreams.save(streams) }
             val current = db.playlists().entries(playlistId).map { it.songId }
             if (current != songIds) db.playlists().reorder(playlistId, songIds, System.currentTimeMillis())
         }
@@ -108,7 +104,7 @@ class SpotifyImports(private val app: LocalfyApp) {
 
     /**
      * Once: Spotify imports that older versions kept as shared playlists (yours, private, no editors)
-     * become library playlists, and the shared copies are removed. Waits for the library and a network.
+     * become library playlists, and the shared copies are removed. Waits for the library.
      */
     fun migrateOnce() {
         app.appScope.launch {
@@ -117,8 +113,6 @@ class SpotifyImports(private val app: LocalfyApp) {
             val me = app.social.publicKey
             val candidates = importer.candidates(app.social.state.playlists.values.toList(), me)
             if (candidates.isNotEmpty()) {
-                // Matching offline would drop every song that isn't on this phone.
-                while (!online()) delay(30_000)
                 // The library's songs are in (or there are none), so local copies are found.
                 withTimeoutOrNull(60_000) { app.library.library.first { lib -> app.library.rawSongs.value.isEmpty() || lib.songs.isNotEmpty() } }
                 try {
@@ -129,6 +123,4 @@ class SpotifyImports(private val app: LocalfyApp) {
             withContext(Dispatchers.IO) { prefs.edit().putBoolean("migrated", true).apply() }
         }
     }
-
-    private fun online() = runCatching { app.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null }.getOrDefault(true)
 }

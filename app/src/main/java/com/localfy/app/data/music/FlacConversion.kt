@@ -159,7 +159,6 @@ class FlacConversion(private val context: Context, private val db: LocalfyDataba
                 }
                 sql.execSQL("UPDATE metadata_overrides SET fileName = ? WHERE songId = ? AND fileName IS NOT NULL", arrayOf<Any>(c.newName, new))
                 sql.execSQL("UPDATE OR IGNORE resume SET mediaKey = ? WHERE mediaKey = ?", arrayOf<Any>(new.toString(), old.toString()))
-                sql.execSQL("UPDATE music_downloads SET localUri = ? WHERE localUri = ?", arrayOf<Any>(c.newUri.toString(), c.oldUri.toString()))
             }
         }
         convertedCount += moved.size

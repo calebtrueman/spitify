@@ -123,7 +123,6 @@ fun SettingsScreen() {
     val library by app.repo.library.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val nativeApp = context.applicationContext as com.localfy.app.LocalfyApp
-    val wifiDownloads by nativeApp.musicDownloads.wifiOnly.collectAsStateWithLifecycle()
     val wallpaper = nativeApp.lockScreenArt
     val lockScreenArt by wallpaper.enabled.collectAsStateWithLifecycle()
     val wallpaperAllowed by wallpaper.allowed.collectAsStateWithLifecycle()
@@ -151,12 +150,6 @@ fun SettingsScreen() {
             SwitchRow("Show recommendations", "Show suggested mixes, artist radio, throwbacks and top artists. Turn this off for a simpler Home screen. You can turn it back on anytime.", showRecommendations, app.repo::setShowRecommendations, Modifier.padding(horizontal = 16.dp))
         }
         item { SectionHeader("Playback") }
-        item {
-            val scope = rememberCoroutineScope()
-            TextButton(onClick = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { com.localfy.app.data.music.ListeningCache.clear(nativeApp) } }) { Text("Clear listening cache") }
-            Text("Streaming keeps up to 1 GB of temporary audio. Older streams are cleared automatically. Downloads stay until you remove them.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-        }
-        item { SwitchRow("Download over Wi-Fi only", "Use Wi-Fi when saving music.", wifiDownloads, nativeApp.musicDownloads::setWifiOnly, Modifier.padding(horizontal = 16.dp)) }
         item { SwitchRow("Full-screen lock-screen art", "Back up both still wallpapers before showing album art on Lock. Restore when playback stops, Spitify closes, or you pause for 10 minutes. Live wallpapers stay unchanged.", lockScreenArt, wallpaper::setEnabled, Modifier.padding(horizontal = 16.dp)) }
         if (lockScreenArt && !wallpaperAllowed) item {
             SettingRow("Allow wallpaper backup", "Android needs All files access to save and restore your wallpaper. Your music still works without it.") {

@@ -57,6 +57,11 @@ interface LibraryHost {
     fun retrying(tracks: List<SharedTrack>) {}
     /** True when a song of [collection] that wasn't applied is only waiting for its search (many songs came at once), not missing. */
     fun waiting(collection: String, key: String): Boolean = false
+    /**
+     * A song another device had only as an online-catalogue stream. When it isn't found here it stays
+     * pending (a file may turn up later) but isn't listed among the songs that couldn't be found.
+     */
+    fun streamOnly(track: SharedTrack): Boolean = false
     /** Platform state kept in the same file (e.g. which local songs had which key). */
     fun exportState(): JSONObject = JSONObject()
     fun importState(o: JSONObject) {}
@@ -407,7 +412,7 @@ class LibrarySyncRepository(
                     list.filter { it.key !in doneKeys && it.present && isSongCollection(it.collection) }.forEach { change ->
                         val id = change.collection to change.key
                         if (host.waiting(change.collection, change.key)) { queued += id; unmatched.remove(id) }
-                        else { queued.remove(id); LibrarySync.track(change.value)?.let { unmatched[id] = it } }
+                        else { queued.remove(id); LibrarySync.track(change.value)?.takeIf { !host.streamOnly(it) }?.let { unmatched[id] = it } }
                     }
                     list.filter { !it.present }.forEach { unmatched.remove(it.collection to it.key); queued.remove(it.collection to it.key) }
                     // Report again afterwards: where this device keeps something else (newer progress, a value it
