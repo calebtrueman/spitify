@@ -17,6 +17,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import kotlinx.coroutines.flow.first
 
 /**
  * Serves album / podcast artwork to other apps - Android Auto, the lock screen, Bluetooth head
@@ -34,7 +35,15 @@ class ArtProvider : ContentProvider() {
                 val albumId = uri.pathSegments.getOrNull(1)?.toLongOrNull() ?: return null
                 val songId = uri.getQueryParameter("song")?.toLongOrNull() ?: 0
                 val version = uri.getQueryParameter("v") ?: "0"
-                File(dir, "a_${albumId}_$version.jpg").also { f -> if (!f.isFile) albumBitmap(ctx, albumId, songId)?.let { write(it, f) } }
+                File(dir, "a_${albumId}_$version.jpg").let { f ->
+                    if (f.isFile) f
+                    else when (val art = albumBitmap(ctx, albumId, songId)) {
+                        null -> f
+                        is Art.Real -> f.also { write(art.bitmap, it) }
+                        // A stand-in is served but not kept, so the real cover can still turn up later.
+                        is Art.Placeholder -> File(dir, "p_${albumId}_${System.nanoTime()}.jpg").also { write(art.bitmap, it) }
+                    }
+                }
             }
             "remote" -> {
                 val url = uri.getQueryParameter("u") ?: return null
@@ -47,24 +56,43 @@ class ArtProvider : ContentProvider() {
         }
         if (!file.isFile) return null
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            // The open descriptor stays readable after the one-off placeholder file is removed.
+            .also { if (file.name.startsWith("p_")) file.delete() }
     }
 
-    private fun albumBitmap(ctx: Context, albumId: Long, songId: Long): Bitmap? {
+    private sealed interface Art {
+        val bitmap: Bitmap
+        class Real(override val bitmap: Bitmap) : Art
+        class Placeholder(override val bitmap: Bitmap) : Art
+    }
+
+    private fun albumBitmap(ctx: Context, albumId: Long, songId: Long): Art? {
         val app = ctx.applicationContext as LocalfyApp
-        app.metadata.customArt(albumId)?.let { return com.localfy.app.ui.art.decodeSampled(it, 720) }
+        fun real(b: Bitmap?) = b?.let(Art::Real)
+        app.metadata.customArt(albumId)?.let { bytes -> real(com.localfy.app.ui.art.decodeSampled(bytes, 720))?.let { return it } }
         if (songId > 0) runCatching {
-            return ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songId), Size(512, 512), null)
+            return Art.Real(ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songId), Size(512, 512), null))
         }
         if (albumId > 0) runCatching {
-            return ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId), Size(512, 512), null)
+            return Art.Real(ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId), Size(512, 512), null))
         }
-        app.onlineArt.cached(albumId)?.let { return com.localfy.app.ui.art.decodeSampled(it, 720) }
-        // No embedded art: try the online lookup (we're on a binder thread, blocking is fine).
+        app.onlineArt.cached(albumId)?.let { bytes -> real(com.localfy.app.ui.art.decodeSampled(bytes, 720))?.let { return it } }
+        // Started cold by the car: the library may still be loading. Wait a little so we know the album.
+        if (!app.library.loaded.value) {
+            app.library.ensureStarted()
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(5_000) { app.library.loaded.first { it } } }
+        }
+        // No embedded art: try the online lookup (we're on a binder thread, blocking is fine, but
+        // briefly: a car loads a whole grid of covers at once and binder threads are shared).
         val album = app.library.library.value.albumById[albumId]
         if (album != null) {
-            kotlinx.coroutines.runBlocking { app.onlineArt.fetch(albumId, album.artist, album.title) }?.let { return com.localfy.app.ui.art.decodeSampled(it, 720) }
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(8_000) { app.onlineArt.fetch(albumId, album.artist, album.title) } }
+                ?.let { bytes -> real(com.localfy.app.ui.art.decodeSampled(bytes, 720))?.let { return it } }
         }
-        return placeholder(album?.title ?: app.library.localBooks.value.firstOrNull { it.albumId == albumId }?.album ?: "♪", albumId)
+        val title = album?.title ?: app.library.localBooks.value.firstOrNull { it.albumId == albumId }?.album
+        val bitmap = placeholder(title ?: "♪", albumId)
+        // Known album without any cover: the placeholder is its cover. Unknown yet: don't keep it.
+        return if (title != null) Art.Real(bitmap) else Art.Placeholder(bitmap)
     }
 
     /** Same look as the in-app fallback: a gradient tile with the album's initial. */

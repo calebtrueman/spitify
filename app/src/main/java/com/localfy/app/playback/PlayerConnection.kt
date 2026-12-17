@@ -369,6 +369,22 @@ class PlayerConnection(
         c.play()
     }
 
+    /**
+     * A car, Assistant or another app started [songs] directly on the service (see AutoLibrary.expand):
+     * track it like [playSongs] would, so shuffle, "Playing from" and autoplay follow the new queue.
+     */
+    fun adoptExternalQueue(songs: List<Song>, shuffled: Boolean, source: String?) {
+        queueVersion += 1
+        continuationJob?.cancel()
+        sourceSongs = songs
+        failedSongs.clear()
+        clearedUpNext = false
+        unshuffledOrder = if (shuffled) songs.map { it.id } else null
+        setShuffleFlag(shuffled)
+        _state.value = _state.value.copy(source = source)
+        prefs.edit { putString(KEY_SOURCE, source) }
+    }
+
     /** Plays an audiobook from [startIndex] onward (chapters continue), resuming that chapter. */
     fun playBook(chapters: List<Song>, startIndex: Int, source: String?) {
         if (startIndex !in chapters.indices) return // a book whose feed had no playable chapters
@@ -831,6 +847,6 @@ internal fun isLegacyStreamId(id: Long) = id <= -(1L shl 62)
 
 private const val AUTOPLAY_ITEM = "spitify.autoplay"
 private fun MediaItem.isAutoplayItem() = mediaMetadata.extras?.getBoolean(AUTOPLAY_ITEM) == true
-private fun MediaItem.asAutoplayItem(): MediaItem = buildUpon().setMediaMetadata(
+internal fun MediaItem.asAutoplayItem(): MediaItem = buildUpon().setMediaMetadata(
     mediaMetadata.buildUpon().setExtras(Bundle(mediaMetadata.extras ?: Bundle()).apply { putBoolean(AUTOPLAY_ITEM, true) }).build(),
 ).build()

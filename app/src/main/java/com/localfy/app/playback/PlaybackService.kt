@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.guava.await
@@ -39,6 +40,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -105,6 +107,8 @@ class PlaybackService : MediaLibraryService() {
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(openApp)
             .setBitmapLoader(CacheBitmapLoader(artLoader))
+            // "Allow music access on your phone" shows as the car's error screen, not an empty library.
+            .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_FATAL)
             .build()
         AudioSessionHolder.platformToken = session?.platformToken
 
@@ -140,8 +144,23 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        // New/updated mixes: tell connected cars to reload "For you".
-        scope.launch { app.library.mixes.collect { session?.notifyChildrenChanged(AutoLibrary.TAB_HOME, it.size + 4, null) } }
+        // Library scanned / rescanned, playlists or mixes edited, shows refreshed: tell connected cars to
+        // reload what they show. Without this a car that browsed during a cold start keeps empty lists.
+        scope.launch {
+            combine(app.library.library, app.library.playlists, app.library.mixes, app.podcasts.shows) { _, _, _, _ -> Unit }
+                // Settle bursts (a scan updates several of these in a row).
+                .collectLatest { delay(1_000); notifyBrowsedChanged { true } }
+        }
+        // Play counts change with every song: only refresh the lists built from them.
+        scope.launch {
+            app.library.smart.collectLatest { delay(5_000); notifyBrowsedChanged { it == AutoLibrary.TAB_HOME || it.startsWith("smart:") } }
+        }
+        // The car's queue title: what the queue plays from ("Playing from" on the phone).
+        scope.launch {
+            app.player.state.map { it.source }.distinctUntilChanged().collect { source ->
+                player.playlistMetadata = androidx.media3.common.MediaMetadata.Builder().setTitle(source).build()
+            }
+        }
         // Only rebuild the buttons when something they show changes: every rebuild re-posts the
         // notification, and the player state also ticks on buffering / loading changes.
         scope.launch {
@@ -152,15 +171,18 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    // Each button also lists SLOT_OVERFLOW: Media3 only gives the platform session (Android Auto,
+    // Bluetooth, older controllers) buttons in the back / forward / overflow slots, so a button that
+    // only asks for a *secondary* slot never reaches the car.
     private fun buttons(currentId: Long?, shuffle: Boolean, liked: Boolean): List<CommandButton> {
         val song = currentId?.let(app::resolve)
         return if (song?.isPodcast == true) listOf(
-            CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10).setDisplayName("Back 10 seconds").setSessionCommand(SessionCommand(CMD_BACK, Bundle.EMPTY)).setSlots(CommandButton.SLOT_BACK_SECONDARY).build(),
-            CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30).setDisplayName("Forward 30 seconds").setSessionCommand(SessionCommand(CMD_FORWARD, Bundle.EMPTY)).setSlots(CommandButton.SLOT_FORWARD_SECONDARY).build(),
+            CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10).setDisplayName("Back 10 seconds").setSessionCommand(SessionCommand(CMD_BACK, Bundle.EMPTY)).setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
+            CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30).setDisplayName("Forward 30 seconds").setSessionCommand(SessionCommand(CMD_FORWARD, Bundle.EMPTY)).setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
         ) else listOf(
             CommandButton.Builder(if (shuffle) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF)
                 .setDisplayName(if (shuffle) "Shuffle on" else "Shuffle off")
-                .setSessionCommand(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY)).setSlots(CommandButton.SLOT_FORWARD_SECONDARY).build(),
+                .setSessionCommand(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY)).setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
         )
     }
 
@@ -183,10 +205,46 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
+    /** Parents a car has opened (most recent last); only these get change notifications. */
+    private val browsed = LinkedHashSet<String>()
+
+    private fun rememberBrowsed(parentId: String) {
+        browsed.remove(parentId)
+        browsed.add(parentId)
+        if (browsed.size > 64) browsed.remove(browsed.first())
+    }
+
+    private fun notifyBrowsedChanged(which: (String) -> Boolean) {
+        val s = session ?: return
+        // Media3 only forwards these to browsers subscribed to the parent, so unused ids cost nothing.
+        for (parent in (browsed.toList() + AutoLibrary.ROOT).distinct().filter(which)) s.notifyChildrenChanged(parent, Int.MAX_VALUE, null)
+    }
+
+    /** Android Auto or Android Automotive is connected to the session. */
+    @OptIn(UnstableApi::class)
+    private fun carConnected(): Boolean {
+        val s = session ?: return false
+        return s.connectedControllers.any { s.isAutoCompanionController(it) || s.isAutomotiveController(it) }
+    }
+
+    /** Shows [message] on the car screen / in Assistant: the platform session carries it to them. */
+    @OptIn(UnstableApi::class)
+    private fun reportToCar(message: String) {
+        val s = session ?: return
+        val error = SessionError(SessionError.ERROR_NOT_SUPPORTED, message)
+        s.mediaNotificationControllerInfo?.let { s.sendError(it, error) }
+            ?: s.connectedControllers.firstOrNull { it.controllerVersion == MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION }?.let { s.sendError(it, error) }
+    }
+
     /** Swiping Spitify away from Recents stops playback and the service (like closing the app). */
     private var closing = false
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (closing) return
+        // Clearing recent apps on the phone while driving must not stop the music in the car.
+        if (carConnected() && player.playWhenReady) {
+            app.player.saveNow()
+            return
+        }
         closing = true
         app.player.saveNow()
         // The app's own MediaController keeps the service bound, so stopSelf() alone would leave it running.
@@ -268,15 +326,21 @@ class PlaybackService : MediaLibraryService() {
                 putInt(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
                 putInt(androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
             }
-            return Futures.immediateFuture(LibraryResult.ofItem(library.root(), LibraryParams.Builder().setExtras(extras).build()))
+            // Cars say how many tabs they can show; more would be cut off by the car.
+            params?.extras?.getInt(androidx.media3.session.MediaConstants.EXTRAS_KEY_ROOT_CHILDREN_LIMIT, 0)?.takeIf { it > 0 }?.let { library.rootChildrenLimit = it }
+            // A "recent" root asks only for what to resume (System UI is answered by Media3 itself).
+            val root = if (params?.isRecent == true) MediaItem.Builder().setMediaId(AutoLibrary.RECENT)
+                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setIsBrowsable(true).setIsPlayable(false).build()).build()
+            else library.root()
+            return Futures.immediateFuture(LibraryResult.ofItem(root, LibraryParams.Builder().setExtras(extras).setRecent(params?.isRecent == true).build()))
         }
 
         override fun onGetChildren(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
-            val all = library.children(parentId)
-            val from = (page * pageSize).coerceAtMost(all.size)
-            LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, (from + pageSize).coerceAtMost(all.size))), params)
+            if (!AutoLibrary.hasAudioPermission(this@PlaybackService)) return@future needsPermission(params)
+            rememberBrowsed(parentId)
+            LibraryResult.ofItemList(page(library.children(parentId), page, pageSize), params)
         }
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> =
@@ -293,9 +357,8 @@ class PlaybackService : MediaLibraryService() {
         override fun onGetSearchResult(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
-            val all = library.searchResults(query, library.search(query))
-            val from = (page * pageSize).coerceAtMost(all.size)
-            LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, (from + pageSize).coerceAtMost(all.size))), params)
+            if (!AutoLibrary.hasAudioPermission(this@PlaybackService)) return@future needsPermission(params)
+            LibraryResult.ofItemList(page(library.searchResults(query, library.search(query)), page, pageSize), params)
         }
 
         // ---- playback requests ----
@@ -304,34 +367,88 @@ class PlaybackService : MediaLibraryService() {
         override fun onSetMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
-            val (items, index, position) = library.expand(mediaItems, startIndex, startPositionMs)
-            MediaSession.MediaItemsWithStartPosition(items.map(::resolve), index, position)
+            if (!AutoLibrary.hasAudioPermission(this@PlaybackService) && controller.packageName != packageName) {
+                reportToCar(PERMISSION_MESSAGE)
+                throw SecurityException(PERMISSION_MESSAGE)
+            }
+            val request = try {
+                library.expand(mediaItems, startIndex, startPositionMs, shuffleOn = app.player.state.value.shuffle)
+            } catch (e: AutoLibrary.NothingToPlay) {
+                // Media3 silently ignores a failed request; say why in the car / Assistant.
+                reportToCar(e.message ?: "Nothing to play")
+                throw e
+            }
+            // Started from the car / voice: the phone's queue state (shuffle, "Playing from", autoplay) follows it.
+            request.songs?.let { app.player.adoptExternalQueue(it, request.shuffled, request.source) }
+            MediaSession.MediaItemsWithStartPosition(request.items.map(::resolve), request.startIndex, request.startPositionMs)
         }
 
-        // Items arriving from a controller may have lost their URI while being bundled; resolve it back.
+        // "Add to queue" adds exactly the item asked for (a car browse id → that one song); items
+        // arriving from a controller may also have lost their URI while being bundled.
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
             mediaItems.flatMap { item ->
-                if (item.mediaId.contains('/') || item.requestMetadata.searchQuery != null) library.expand(listOf(item), 0, 0).first else listOf(item)
+                when {
+                    item.requestMetadata.searchQuery != null ->
+                        runCatching { library.expand(listOf(item), 0, 0, shuffleOn = false).items }.getOrDefault(emptyList())
+                    AutoLibrary.parse(item.mediaId) != null ->
+                        listOfNotNull(AutoLibrary.songId(item.mediaId)?.let(app::resolve)?.toMediaItem())
+                    else -> listOf(item)
+                }
             }.map(::resolve).toMutableList()
         }
 
         @OptIn(UnstableApi::class)
-        override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+        override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             scope.future {
-                val (items, index, position) = library.resumption() ?: throw UnsupportedOperationException("Nothing to resume")
-                MediaSession.MediaItemsWithStartPosition(items.map(::resolve), index, position)
+                val r = library.resumption() ?: throw UnsupportedOperationException("Nothing to resume")
+                // Only metadata for a resume card: the current song is enough.
+                if (!isForPlayback) MediaSession.MediaItemsWithStartPosition(listOf(resolve(r.items[r.startIndex])), 0, r.startPositionMs)
+                else MediaSession.MediaItemsWithStartPosition(r.items.map(::resolve), r.startIndex, r.startPositionMs)
             }
     }
 
+    private fun <T> page(all: List<T>, page: Int, pageSize: Int): ImmutableList<T> {
+        // Legacy browsers (Android Auto) ask for everything with pageSize = Int.MAX_VALUE: avoid overflow.
+        val from = (page.toLong() * pageSize).coerceIn(0, all.size.toLong()).toInt()
+        val to = (from.toLong() + pageSize).coerceAtMost(all.size.toLong()).toInt()
+        return ImmutableList.copyOf(all.subList(from, to))
+    }
+
+    /** Without music access there is no library: show the car a message and a way to fix it on the phone. */
+    @OptIn(UnstableApi::class)
+    private fun <T : Any> needsPermission(params: LibraryParams?): LibraryResult<T> {
+        val open = PendingIntent.getActivity(
+            this, 1, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val extras = Bundle().apply {
+            putString(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, "Open Spitify")
+            putParcelable(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, open)
+        }
+        val error = SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, PERMISSION_MESSAGE, extras)
+        return if (params != null) LibraryResult.ofError<T>(error, params) else LibraryResult.ofError<T>(error)
+    }
+
+    /**
+     * Gives an item its playable file. Our own UI sends full items; a car, Assistant or another
+     * controller may send only a media id (a plain song id or a "<parent>/<songId>" browse id).
+     */
     private fun resolve(item: MediaItem): MediaItem {
         if (item.localConfiguration != null) return item
-        val uri = item.requestMetadata.mediaUri
-            ?: item.mediaId.toLongOrNull()?.let { ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it) }
-            ?: return item
+        item.requestMetadata.mediaUri?.let { return item.buildUpon().setUri(it).build() }
+        val song = AutoLibrary.songId(item.mediaId)?.let(app::resolve)
+        if (song != null) {
+            val full = song.toMediaItem()
+            // Keep queue markers (manual / autoplay) that ride in the item's extras.
+            val extras = item.mediaMetadata.extras
+            return if (extras == null) full
+            else full.buildUpon().setMediaMetadata(full.mediaMetadata.buildUpon().setExtras(extras).build()).build()
+        }
+        val uri = item.mediaId.toLongOrNull()?.takeIf { it >= 0 }?.let { ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it) } ?: return item
         return item.buildUpon().setUri(uri).build()
     }
 
@@ -375,6 +492,7 @@ class PlaybackService : MediaLibraryService() {
         const val CMD_BACK = "spitify.back10"
         const val CMD_FORWARD = "spitify.forward30"
         const val EXTRA_ENABLED = "enabled"
+        const val PERMISSION_MESSAGE = "Open Spitify on your phone and allow access to your music"
     }
 }
 
