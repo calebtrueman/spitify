@@ -23,8 +23,8 @@ data class SharedTrack(
     companion object {
         fun parse(o: JSONObject) = SharedTrack(o.getString("id"), o.getString("title"), o.getString("artist"), o.optString("album"), o.optLong("durationMs"), o.text("sourceID"), o.text("releaseID"), o.text("spotifyID"), o.text("isrc"), o.text("artwork"))
         /** [online] is the catalogue track behind a streamed song, if any. */
-        fun from(song: Song, online: com.localfy.app.data.music.OnlineTrack?): SharedTrack {
-            return SharedTrack(title = song.title, artist = song.artist, album = song.album, durationMs = song.durationMs, sourceID = online?.id?.takeIf(com.localfy.app.data.music.Monochrome::validId), releaseID = online?.releaseId, artwork = song.artUrl?.takeIf(SocialRules::publicURL))
+        fun from(song: Song): SharedTrack {
+            return SharedTrack(title = song.title, artist = song.artist, album = song.album, durationMs = song.durationMs, artwork = song.artUrl?.takeIf(SocialRules::publicURL))
         }
     }
 }

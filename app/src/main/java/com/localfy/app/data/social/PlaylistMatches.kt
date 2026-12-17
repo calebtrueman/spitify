@@ -6,7 +6,7 @@ import com.localfy.app.data.music.*
 import kotlinx.coroutines.*
 
 /** How a song on this device is described to friends, rooms and your other devices. Only files are shared now. */
-fun Song.toSharedTrack(): SharedTrack = SharedTrack.from(this, null)
+fun Song.toSharedTrack(): SharedTrack = SharedTrack.from(this)
 
 object PlaylistMatches {
     val failed = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
