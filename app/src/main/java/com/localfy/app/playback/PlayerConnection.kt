@@ -653,6 +653,9 @@ class PlayerConnection(
             }
             if (version != queueVersion || controller !== c || !state.value.autoplay || clearedUpNext ||
                 roomSpeed != null || c.repeatMode != Player.REPEAT_MODE_OFF || _sleepTimer.value == SleepTimer.EndOfTrack) return@launch
+            // The queue may have been replaced while ranking (e.g. Android Auto set a whole album
+            // and the controller's timeline caught up only now): only fill a queue that's nearly over.
+            if (c.mediaItemCount - c.currentMediaItemIndex - 1 > 2) { emptyRefillFor = null; return@launch }
             val recent = (0..c.currentMediaItemIndex).mapNotNull { c.getMediaItemAt(it).mediaId.toLongOrNull() }
             val queued = (c.currentMediaItemIndex until c.mediaItemCount).mapNotNull { c.getMediaItemAt(it).mediaId.toLongOrNull() }.toSet()
             pool = pool.filter(::allowed)
