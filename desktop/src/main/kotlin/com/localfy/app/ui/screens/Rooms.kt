@@ -9,6 +9,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.Alignment
 import com.localfy.app.ui.art.ArtKey
 import com.localfy.app.ui.art.Artwork
+import com.localfy.app.ui.art.artKey
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,20 +39,22 @@ fun RoomsScreen(invite: String? = null) {
     var name by remember { mutableStateOf("") }
     var link by remember(invite) { mutableStateOf(invite.orEmpty()) }
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(emptyList<OnlineTrack>()) }
+    val library by app.library.library.collectAsStateWithLifecycle()
+    // Songs on this computer: everyone in a Room plays their own copy.
+    val results = remember(query, library) {
+        if (query.trim().length < 2) emptyList()
+        else library.songs.mapNotNull { song -> SearchMatch.score(query, song.title, song.artist, song.album)?.let { song to it } }
+            .sortedByDescending { it.second }.take(30).map { it.first }
+    }
     var message by remember { mutableStateOf<String?>(null) }
     fun perform(action: suspend () -> Unit) { scope.launch { try { action(); message = null } catch (e: Exception) { if (e is CancellationException) throw e; message = e.message } } }
-    LaunchedEffect(query) {
-        results = emptyList()
-        if (query.trim().length >= 2) try { delay(350); results = Monochrome.search(query) } catch (e: Exception) { if (e is CancellationException) throw e; message = e.message }
-    }
     LazyColumn(contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { PageHeader("Rooms", onBack = { actions.nav.popBackStack() }) }
         if (room != null) {
             insetItem {
                 Text(room.name, style = MaterialTheme.typography.titleLarge)
                 Text(if (app.rooms.isHost) "You host this Room" else "Listening with the host")
-                Text("Everyone streams their own copy. An unavailable song may leave one person silent. Rooms need the host's app to stay connected.")
+                Text("Everyone plays their own copy of each song. A song someone doesn't have leaves them silent until the next one. Rooms need the host's app to stay connected.")
                 TextButton(onClick = { com.localfy.app.ui.copyToClipboard(SocialLink("room", room.host, room.id).url); com.localfy.app.ui.Toasts.show("Link copied") }) { Text("Copy invite link") }
                 Text("${room.members.size} guests")
                 if (app.rooms.isHost) Row { Text("Let guests control playback", Modifier.weight(1f)); Switch(room.allowControls, { perform { app.rooms.setControls(it) } }, modifier = Modifier.semantics { contentDescription = "Let guests control playback" }) }
@@ -76,10 +79,10 @@ fun RoomsScreen(invite: String? = null) {
                         if (app.rooms.isHost || room.allowControls) IconButton(onClick = { perform { app.rooms.remove(track.id) } }) { Icon(Icons.Rounded.RemoveCircleOutline, "Remove ${track.title}") }
                     })
             }
-            insetItem { OutlinedTextField(query, { query = it }, label = { Text("Add a song") }, modifier = Modifier.typingFocus()) }
-            items(results, key = { "result:${it.id}" }) { track ->
-                val add = { perform { app.rooms.add(listOf(SharedTrack(title = track.title, artist = track.artist, album = track.album, durationMs = track.durationMs, sourceID = track.id, releaseID = track.releaseId, artwork = track.artwork))) } }
-                MediaRow(track.title, track.artist, artwork = { Artwork(ArtKey(track.id.hashCode().toLong(), track.id.hashCode().toLong(), track.artwork), it, RoundedCornerShape(6.dp)) }, onClick = add, trailing = { IconButton(onClick = add) { Icon(Icons.Rounded.AddToQueue, "Add ${track.title}") } })
+            insetItem { OutlinedTextField(query, { query = it }, label = { Text("Add a song from your library") }, modifier = Modifier.typingFocus()) }
+            items(results, key = { "result:${it.id}" }) { song ->
+                val add = { perform { app.rooms.add(listOf(sharedTrackOf(song))) } }
+                MediaRow(song.title, song.artist, artwork = { Artwork(song.artKey, it, RoundedCornerShape(6.dp)) }, onClick = add, trailing = { IconButton(onClick = add) { Icon(Icons.Rounded.AddToQueue, "Add ${song.title}") } })
             }
         } else if (requested != null) {
             insetItem { Text("Waiting for the host to accept your request."); Button(onClick = { perform { app.rooms.leave() } }) { Text("Cancel join") } }

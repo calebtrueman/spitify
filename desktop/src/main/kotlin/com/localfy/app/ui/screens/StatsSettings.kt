@@ -120,7 +120,6 @@ fun SettingsScreen() {
     val window = com.localfy.app.ui.LocalWindow.current
     val library by app.repo.library.collectAsStateWithLifecycle()
     val folders by nativeApp.library.folders.collectAsStateWithLifecycle()
-    val downloadFolder by nativeApp.musicDownloads.folder.collectAsStateWithLifecycle()
     val showRecommendations by app.repo.showRecommendations.collectAsStateWithLifecycle()
     val hideShort by app.repo.hideShortTracks.collectAsStateWithLifecycle()
     val scanning by app.repo.scanning.collectAsStateWithLifecycle()
@@ -169,26 +168,12 @@ fun SettingsScreen() {
                 Text("Add folder…")
             }
         }
-        item {
-            SettingRow("Downloads folder", "${downloadFolder.path} — click to change") {
-                com.localfy.app.ui.FilePickers.pickFolder(window, "Save downloads in")?.let { dir ->
-                    nativeApp.musicDownloads.setFolder(dir)
-                    // Downloads only show up in the library when it scans their folder.
-                    if (folders.none { dir.canonicalPath.startsWith(it.canonicalPath + java.io.File.separator) || dir.canonicalPath == it.canonicalPath }) nativeApp.library.addFolder(dir)
-                }
-            }
-        }
 
         item { SectionHeader("Home") }
         item {
             SwitchRow("Show recommendations", "Show suggested mixes, artist radio, throwbacks and top artists. Turn this off for a simpler Home screen. You can turn it back on anytime.", showRecommendations, app.repo::setShowRecommendations, Modifier.padding(horizontal = 16.dp))
         }
         item { SectionHeader("Playback") }
-        item {
-            val scope = rememberCoroutineScope()
-            TextButton(onClick = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { nativeApp.musicStreams.listeningCache?.clear() } }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Clear listening cache") }
-            Text("Streaming keeps up to 1 GB of temporary audio. Older streams are cleared automatically. Downloads stay until you remove them.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-        }
         item { PlaybackSettings(Modifier.padding(horizontal = 16.dp)) }
         item { SettingRow("Gapless playback", "Always on — albums flow track-to-track with no gap") {} }
 

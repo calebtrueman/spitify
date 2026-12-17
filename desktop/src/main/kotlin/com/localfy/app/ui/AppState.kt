@@ -20,9 +20,6 @@ object Routes {
     const val APPEARANCE = "appearance"
     const val EQUALIZER = "equalizer"
     const val ALBUM = "album/{id}"
-    const val CATALOG_ALBUM = "catalogalbum/{album}"
-    const val CATALOG_SONG = "catalogsong/{track}"
-    const val ONLINE_ARTIST = "onlineartist/{artist}"
     const val SPOTIFY_PLAYLIST = "spotifyplaylist/{id}"
     const val SHARED_PLAYLIST = "sharedplaylist/{key}"
     const val FRIENDS = "friends"
@@ -45,11 +42,6 @@ object Routes {
     fun decode(value: String): String = runCatching { URLDecoder.decode(value, Charsets.UTF_8) }.getOrDefault(value)
 
     fun album(id: Long) = "album/$id"
-    fun catalogAlbum(album: com.localfy.app.data.music.OnlineAlbum) = "catalogalbum/" + encode(org.json.JSONObject().apply {
-        put("id", album.id); put("title", album.title); put("artist", album.artist); put("artwork", album.artwork)
-    }.toString())
-    fun catalogSong(track: com.localfy.app.data.music.OnlineTrack) = "catalogsong/" + encode(track.json())
-    fun onlineArtist(artist: com.localfy.app.data.music.OnlineArtist) = "onlineartist/" + encode(org.json.JSONObject().put("id", artist.id).put("name", artist.name).put("artwork", artist.artwork).toString())
     fun spotifyPlaylist(id: String) = "spotifyplaylist/" + encode(id)
     fun sharedPlaylist(key: String) = "sharedplaylist/" + encode(key)
     fun artist(name: String) = "artist/${encode(name)}"
@@ -63,7 +55,6 @@ object Routes {
     fun localShow(name: String) = "localshow/${encode(name)}"
     fun book(id: Long) = "book/$id"
     fun localBook(albumId: Long) = "localbook/$albumId"
-    fun onlineArtistByName(name: String) = "artist-online/${encode(name)}"
     fun friend(person: String) = "friend/${encode(person)}"
     fun incoming(link: String) = "incoming/${encode(link)}"
 

@@ -140,10 +140,10 @@ fun QueueList(modifier: Modifier = Modifier, contentPadding: PaddingValues = Pad
                 song = song,
                 isCurrent = false,
                 playing = false,
-                onClick = { app.player.skipTo(queueIndex) },
-                onRemove = { app.player.removeAt(queueIndex) },
+                onClick = { app.player.skipTo(queueIndex, song.id) },
+                onRemove = { app.player.removeAt(queueIndex, song.id) },
                 modifier = Modifier
-                    .onSecondaryClick { app.openSongMenu(song, SongMenuExtras("Remove from queue") { app.player.removeAt(queueIndex) }) }
+                    .onSecondaryClick { app.openSongMenu(song, SongMenuExtras("Remove from queue") { app.player.removeAt(queueIndex, song.id) }) }
                     .animateItem()
                     .zIndex(if (dragging) 1f else 0f)
                     .graphicsLayer { translationY = if (dragging) dragOffset else 0f; scaleX = if (dragging) 1.03f else 1f; scaleY = scaleX }
@@ -356,7 +356,7 @@ private fun UpNextCard(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     CardShell("Next in queue", modifier, "Open queue", onOpen) {
         if (next.isEmpty()) Text("End of the queue.", color = LocalfyColors.TextSecondary)
         next.forEach { (i, s) ->
-            Row(Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { app.player.skipTo(i) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { app.player.skipTo(i, s.id) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(s.artKey, Modifier.size(44.dp), RoundedCornerShape(6.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {

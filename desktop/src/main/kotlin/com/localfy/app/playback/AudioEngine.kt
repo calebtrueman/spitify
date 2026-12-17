@@ -2,8 +2,8 @@ package com.localfy.app.playback
 
 /**
  * Something the engine can play. [uid] is the queue slot (the engine reports transitions by it);
- * [url] is resolved on the engine's decode thread, so a stream URL lookup never blocks the UI.
- * It returns a `file:` URI, a plain path or an http(s) URL; null means "no source" (offline stream).
+ * [url] is resolved on the engine's decode thread. It returns a `file:` URI, a plain path or an
+ * http(s) URL (podcast episodes that aren't downloaded); null means there is no source.
  */
 class EngineTrack(
     val uid: Long,
@@ -11,8 +11,6 @@ class EngineTrack(
     val title: String,
     val spoken: Boolean = false,
     val isRemote: Boolean = false,
-    /** A remote URL that couldn't be opened; [url] is asked once more and may offer another source. */
-    val failed: (suspend (String) -> Unit)? = null,
     val url: suspend () -> String?,
 )
 

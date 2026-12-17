@@ -199,26 +199,8 @@ internal class TrackDecoder(
     private fun open() {
         ensureNetwork()
         val url = runBlocking { withTimeoutOrNull(30_000) { track.url() } }
-            ?: throw DecodeFailure(EngineError(EngineError.Kind.NETWORK, "No stream available"))
-        try {
-            openUrl(url)
-        } catch (e: DecodeFailure) {
-            // Streams are opened unchecked (checking first costs a whole extra request); a source that
-            // turns out not to play is reported, and the track offers the next one.
-            val report = track.failed
-            if (closed || report == null || !(url.startsWith("http://") || url.startsWith("https://"))) throw e
-            val next = runBlocking { report(url); withTimeoutOrNull(30_000) { track.url() } }
-            if (closed || next == null || next == url) throw e
-            freeOpened()
-            openUrl(next)
-        }
-    }
-
-    private fun freeOpened() {
-        runCatching { frame?.let { av_frame_free(it) } }; frame = null
-        runCatching { packet?.let { av_packet_free(it) } }; packet = null
-        runCatching { codecCtx?.let { avcodec_free_context(it) } }; codecCtx = null
-        runCatching { fmt?.let { avformat_close_input(it) } }; fmt = null
+            ?: throw DecodeFailure(EngineError(EngineError.Kind.OTHER, "File not found"))
+        openUrl(url)
     }
 
     private fun openUrl(url: String) {

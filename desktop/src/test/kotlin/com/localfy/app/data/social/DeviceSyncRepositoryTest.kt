@@ -1,7 +1,6 @@
 package com.localfy.app.data.social
 
 import com.localfy.app.data.Song
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.playback.PlayerUiState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -177,7 +176,6 @@ class DeviceSyncRepositoryTest {
         private val songs = mutableMapOf<Long, Song>()
         val current get() = state.value.currentId?.let(songs::get)
         override fun song(id: Long) = songs[id]
-        override fun online(song: Song): OnlineTrack? = null
         override fun setPlaying(playing: Boolean) { if (state.value.hasMedia) state.value = state.value.copy(isPlaying = playing) }
         override fun next() { if (state.value.currentIndex + 1 < state.value.queue.size) { state.value = state.value.copy(currentIndex = state.value.currentIndex + 1); positionMs.value = 0 } }
         override fun previous() { state.value = state.value.copy(currentIndex = (state.value.currentIndex - 1).coerceAtLeast(0)); positionMs.value = 0 }

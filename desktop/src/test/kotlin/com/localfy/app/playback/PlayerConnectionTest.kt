@@ -3,6 +3,7 @@ package com.localfy.app.playback
 import com.localfy.app.data.Song
 import com.localfy.app.data.db.PlayEventEntity
 import com.localfy.app.data.podcast.resumeKey
+import com.localfy.app.desktop.JsonStore
 import com.localfy.app.desktop.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,6 @@ class PlayerConnectionTest {
         resumePosition = { key -> resumeRequests += key; 42_000L },
         saveProgress = { _, _, _ -> },
         setPlayed = { _, _, _ -> },
-        streamUrl = { "https://example.com/${it.id}.m4a" },
         scope = scope,
         hiddenSongs = { hidden },
         engine = engine,
@@ -183,7 +183,7 @@ class PlayerConnectionTest {
         assertEquals(2L, engine.current?.songId)
         assertEquals("Can't play “T30” (XYZ isn't supported) — skipping", messages.last())
         engine.fail(EngineError.Kind.NETWORK)
-        assertEquals("No connection. Downloads can play offline.", messages.last())
+        assertEquals("Couldn't reach “T2”. Check your connection.", messages.last())
     }
 
     @Test fun crossfadeSkipsConsecutiveAlbumTracksAndSpokenWord() {
@@ -242,13 +242,175 @@ class PlayerConnectionTest {
         assertNull(engine.next)
     }
 
-    @Test fun streamedSongsAskForAUrl() {
-        val s = song(50, sourceUri = "spitify://music/50")
+    @Test fun filesPlayFromTheirOwnPath() {
+        val s = song(50, sourceUri = "file:/music/50.flac")
         songs[50] = s
         play(listOf(s))
         val url = kotlinx.coroutines.runBlocking { engine.current!!.url() }
-        assertEquals("https://example.com/50.m4a", url)
+        assertEquals("file:/music/50.flac", url)
+        assertFalse(engine.current!!.isRemote)
         assertEquals(50L, player.playingSongId())
+    }
+
+    // ---- Queue scenarios
+
+    /** A second player on [prefsName] (a restart): nothing is touched before [PlayerConnection.connect]. */
+    private fun restarted(prefsName: String, eng: FakeEngine) = PlayerConnection(
+        resolve = { songs[it] }, recordPlay = {}, recordSkip = {}, recordListen = {}, radio = { emptyList() },
+        librarySongs = { library }, resumePosition = { 0L }, saveProgress = { _, _, _ -> }, setPlayed = { _, _, _ -> },
+        scope = scope, engine = eng, prefs = Prefs(prefsName), computeDispatcher = Dispatchers.Unconfined,
+    )
+
+    /** Plays [list] from [start] on a player saving to [prefsName], adds song 10 to the queue and stops at 61 s. */
+    private fun savedSession(prefsName: String, list: List<Song> = library.take(5), start: Int = 2): PlayerConnection {
+        val eng = FakeEngine()
+        val first = restarted(prefsName, eng)
+        first.setAutoplay(false)
+        first.playSongs(list, start, shuffle = false); eng.ready()
+        first.addToQueue(listOf(songs[10]!!))
+        eng.positionMs = 61_000
+        first.saveNow()
+        JsonStore.flushAll()
+        return first
+    }
+
+    @Test fun playNextTwicePutsTheLatestFirstAndAddToQueueKeepsOrder() {
+        play(library.take(4))
+        player.playNext(listOf(songs[10]!!))
+        player.playNext(listOf(songs[11]!!))
+        assertEquals(listOf(1L, 11, 10, 2, 3, 4), st.queue)
+        // Add to queue goes after everything you queued, before the rest of the album, in the order added.
+        player.addToQueue(listOf(songs[12]!!)); player.addToQueue(listOf(songs[13]!!, songs[14]!!))
+        assertEquals(listOf(1L, 11, 10, 12, 13, 14, 2, 3, 4), st.queue)
+        assertEquals((1..5).toSet(), st.manualQueueIndices)
+        assertEquals(11L, engine.next?.songId)
+        // Playing through them: the queued songs come first, then the album carries on.
+        repeat(6) { engine.finishTrack() }
+        assertEquals(2L, engine.current?.songId)
+        // Once on a queued song, new additions still go right after the current one.
+        player.addToQueue(listOf(songs[15]!!))
+        assertEquals(15L, st.queue[st.currentIndex + 1])
+    }
+
+    @Test fun addingWhileShuffledStaysNextAndSurvivesUnshuffle() {
+        play(library.take(6))
+        player.toggleShuffle()
+        player.addToQueue(listOf(songs[10]!!))
+        player.playNext(listOf(songs[11]!!))
+        assertEquals(listOf(1L, 11, 10), st.queue.take(3))
+        assertEquals(setOf(1, 2), st.manualQueueIndices)
+        player.toggleShuffle()
+        assertEquals(listOf(1L, 11, 10, 2, 3, 4, 5, 6), st.queue)
+        assertEquals(0, st.currentIndex)
+        assertEquals(setOf(1, 2), st.manualQueueIndices)
+    }
+
+    @Test fun movingAcrossTheCurrentSongKeepsItPlaying() {
+        play(library.take(5), start = 2)
+        player.move(0, 4)
+        assertEquals(listOf(2L, 3, 4, 5, 1), st.queue)
+        assertEquals(1, st.currentIndex)
+        assertEquals(3L, st.currentId)
+        player.move(4, 0)
+        assertEquals(listOf(1L, 2, 3, 4, 5), st.queue)
+        assertEquals(3L, st.currentId)
+        assertEquals(4L, engine.next?.songId)
+        assertEquals(1, engine.loads.size)
+    }
+
+    @Test fun rowsActOnlyOnTheSongTheyShowed() {
+        play(library.take(5))
+        // The queue changed under a stale row: nothing happens rather than acting on another song.
+        player.skipTo(3, songId = 99)
+        player.removeAt(3, songId = 99)
+        assertEquals(0, st.currentIndex)
+        assertEquals(5, st.queue.size)
+        player.removeAt(3, songId = 4)
+        assertEquals(listOf(1L, 2, 3, 5), st.queue)
+        player.skipTo(3, songId = 5)
+        assertEquals(5L, st.currentId)
+    }
+
+    @Test fun playAfterTheQueueRanOutPlaysWhatWasAddedSince() {
+        play(library.take(2))
+        engine.finishTrack(); engine.finishTrack()
+        assertEquals(PlaybackState.ENDED, st.playbackState)
+        player.addToQueue(listOf(songs[10]!!))
+        player.togglePlay()
+        assertEquals(2, st.currentIndex)
+        assertEquals(10L, engine.current?.songId)
+        assertTrue(engine.playWhenReady)
+        // Nothing added: play starts the last song again.
+        engine.ready(); engine.finishTrack()
+        player.togglePlay()
+        assertEquals(2, st.currentIndex)
+        assertEquals(10L, engine.current?.songId)
+        assertEquals(0L, engine.currentStartMs)
+    }
+
+    @Test fun autoplayComesAfterTheSongsYouAdded() {
+        player.setAutoplay(true)
+        radioResult = listOf(songs[6]!!, songs[7]!!, songs[8]!!)
+        play(library.take(3))
+        player.addToQueue(listOf(songs[10]!!))
+        engine.finishTrack() // on the queued song: two left, so the radio fills in behind them
+        assertEquals(listOf(1L, 10, 2, 3), st.queue.take(4))
+        assertEquals(setOf(1), st.manualQueueIndices)
+        assertTrue(st.autoplayQueueIndices.isNotEmpty())
+        assertTrue(st.autoplayQueueIndices.all { it >= 4 })
+        // Adding more still goes before the radio picks.
+        player.addToQueue(listOf(songs[11]!!))
+        assertEquals(11L, st.queue[2])
+        assertTrue(st.autoplayQueueIndices.all { it >= 5 })
+    }
+
+    @Test fun restartRestoresOrderCurrentSongAndPosition() {
+        val name = "player-restore-${UUID.randomUUID()}"
+        savedSession(name)
+        val eng = FakeEngine()
+        val again = restarted(name, eng)
+        // Settings changed while the library is still loading (e.g. synced from another device) don't wipe the saved queue.
+        again.setAutoplay(false); again.cycleRepeat(); again.cycleRepeat(); again.cycleRepeat()
+        again.connect()
+        assertEquals(listOf(1L, 2, 3, 10, 4, 5), again.state.value.queue)
+        assertEquals(2, again.state.value.currentIndex)
+        assertEquals(setOf(3), again.state.value.manualQueueIndices)
+        assertEquals(61_000L, eng.currentStartMs)
+        assertFalse(eng.playWhenReady)
+        assertEquals(10L, eng.next?.songId)
+        // Restarting again before playing anything (even without a clean exit) still comes back to 61 s.
+        JsonStore.flushAll()
+        val eng3 = FakeEngine()
+        restarted(name, eng3).connect()
+        assertEquals(61_000L, eng3.currentStartMs)
+        assertEquals(3L, eng3.current?.songId)
+    }
+
+    @Test fun restoreSkipsSongsThatAreGoneAndStartsTheNextFromTheTop() {
+        val name = "player-restore-${UUID.randomUUID()}"
+        savedSession(name)
+        songs.remove(3L) // the current song's file was deleted (or it was an online-only song)
+        songs.remove(1L)
+        val eng = FakeEngine()
+        val again = restarted(name, eng)
+        again.connect()
+        assertEquals(listOf(2L, 10, 4, 5), again.state.value.queue)
+        assertEquals(10L, again.state.value.currentId)
+        assertEquals(setOf(1), again.state.value.manualQueueIndices)
+        assertEquals(0L, eng.currentStartMs)
+    }
+
+    @Test fun aRestoredSongThatFailsDoesntStartPlayingByItself() {
+        val name = "player-restore-${UUID.randomUUID()}"
+        savedSession(name)
+        val eng = FakeEngine()
+        val again = restarted(name, eng)
+        again.connect()
+        eng.fail(EngineError.Kind.OTHER) // the file is missing on disk
+        assertEquals(3, again.state.value.currentIndex)
+        assertEquals(10L, eng.current?.songId)
+        assertFalse(eng.playWhenReady)
+        assertFalse(again.state.value.isPlaying)
     }
 
     @Test fun listenIsLoggedWhenSkipping() {

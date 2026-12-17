@@ -93,14 +93,13 @@ fun CollectionScreen(
     emptyText: String = "Nothing here yet.",
     /** Replaces the artwork in the header (generated playlist covers). */
     cover: (@Composable (Modifier) -> Unit)? = null,
-    catalogTracks: List<com.localfy.app.data.music.OnlineTrack>? = null,
 ) {
     val app = LocalApp.current
     val player = rememberPlayerState()
     val liked by app.repo.likedIds.collectAsStateWithLifecycle()
     val isThisPlaying = player.source == title && player.isPlaying
-    val total = remember(songs, catalogTracks) { catalogTracks?.sumOf { it.durationMs } ?: songs.sumOf { it.durationMs } }
-    val count = catalogTracks?.size ?: songs.size
+    val total = remember(songs) { songs.sumOf { it.durationMs } }
+    val count = songs.size
     val play = {
         when {
             player.source == title && player.hasMedia -> app.player.togglePlay()
@@ -115,25 +114,18 @@ fun CollectionScreen(
         onShuffle = { app.player.playSongs(songs, shuffle = true, source = title) }, shuffleActive = player.shuffle,
         headerActions = {
             headerActions()
-            // Download every streamed song here (or confirm they're all offline already).
-            if (catalogTracks == null && songs.isNotEmpty()) com.localfy.app.ui.components.DownloadAllButton(songs)
             if (songs.isNotEmpty() && songs.none { it.isPodcast || it.isAudiobook }) ShareMusicButton(title, songs, if (kindLabel == "Album") "album" else if (kindLabel == "Song") "song" else "playlist")
             IconButton(onClick = { app.addToPlaylist(songs) }, enabled = songs.isNotEmpty()) {
                 Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add all to playlist", tint = LocalfyColors.TextSecondary)
             }
-            if (catalogTracks == null) IconButton(onClick = { app.player.addToQueue(songs) }, enabled = songs.isNotEmpty()) {
+            IconButton(onClick = { app.player.addToQueue(songs) }, enabled = songs.isNotEmpty()) {
                 Icon(Icons.Rounded.AddToQueue, "Add all to queue", tint = LocalfyColors.TextSecondary)
             }
         },
     ) {
             beforeSongs()
-            if (songs.isEmpty() && catalogTracks == null) item(key = "empty") { EmptyState("Empty", emptyText) }
-            if (catalogTracks != null) {
-                itemsIndexed(catalogTracks, key = { _, track -> track.id }) { i, track ->
-                    OnlineMusicRow(track, trackNumber = if (trackNumbers) track.track.takeIf { it > 0 } ?: (i + 1) else null,
-                        onPlay = { song -> app.player.playSongs(songs, songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0), shuffle = false, source = title) })
-                }
-            } else itemsIndexed(songs, key = { i, s -> "$i-${s.id}" }) { i, song ->
+            if (songs.isEmpty()) item(key = "empty") { EmptyState("Empty", emptyText) }
+            itemsIndexed(songs, key = { i, s -> "$i-${s.id}" }) { i, song ->
                 SongRow(
                     song = song,
                     onClick = { app.player.playSongs(songs, i, shuffle = false, source = title) },

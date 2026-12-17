@@ -2,18 +2,12 @@ package com.localfy.app
 
 import com.localfy.app.data.LibraryRepository
 import com.localfy.app.data.Song
-import com.localfy.app.data.file
-import com.localfy.app.data.music.OnlineTrack
 import com.localfy.app.data.art.ArtworkStore
 import com.localfy.app.data.art.OnlineArtRepository
 import com.localfy.app.data.lyrics.LyricsRepository
 import com.localfy.app.data.meta.MetadataRepository
 import com.localfy.app.data.music.ArtistFollows
 import com.localfy.app.data.music.FlacConversion
-import com.localfy.app.data.music.ListeningCache
-import com.localfy.app.data.music.Monochrome
-import com.localfy.app.data.music.MusicDownloads
-import com.localfy.app.data.music.MusicStreams
 import com.localfy.app.data.podcast.PodcastRepository
 import com.localfy.app.data.social.DevicePlayer
 import com.localfy.app.data.social.DeviceSyncRepository
@@ -42,7 +36,6 @@ import com.localfy.app.data.social.SocialRules
 import kotlinx.coroutines.flow.combine
 import com.localfy.app.playback.DiscordPresence
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 
 /**
  * Desktop app container: one instance for the whole process, with the same property names as the
@@ -62,15 +55,8 @@ class LocalfyApp {
             m.onFilesChanged = { library.refresh() }
         }
     }
-    val musicStreams: MusicStreams by lazy {
-        MusicStreams(listeningCache = ListeningCache(), cacheWhilePlaying = true).also { streams ->
-            streams.localCopy = { track ->
-                musicDownloads.jobsById.value[track.id]?.takeIf { it.state == "complete" }?.localUri?.let(::File)?.takeIf { it.isFile }
-            }
-        }
-    }
     val library: LibraryRepository by lazy {
-        LibraryRepository(appScope, metadata, savedStreams = musicStreams.saved, streamLookup = musicStreams::lookup).also { repo ->
+        LibraryRepository(appScope, metadata).also { repo ->
             repo.onScanned = { music, books -> metadata.autoFixAll(music + books) }
         }
     }
@@ -81,7 +67,6 @@ class LocalfyApp {
     val taste: TasteRepository by lazy { TasteRepository(appScope, library, profiles).also { it.start() } }
     val podcasts: PodcastRepository by lazy { PodcastRepository(appScope) }
     val artistFollows: ArtistFollows by lazy { ArtistFollows() }
-    val musicDownloads: MusicDownloads by lazy { MusicDownloads(ioScope, onImported = { library.refresh() }) }
 
     val player: PlayerConnection by lazy {
         PlayerConnection(
@@ -94,12 +79,9 @@ class LocalfyApp {
             resumePosition = podcasts::resumePosition,
             saveProgress = { key, pos, dur -> podcasts.saveProgress(key, pos, dur) },
             setPlayed = { key, played, dur -> podcasts.setPlayed(key, played, dur) },
-            streamUrl = { musicStreams.streamUrl(it) },
-            streamFailed = { song, url -> musicStreams.sourceFailed(song, url) },
             scope = appScope,
             hiddenSongs = { taste.hiddenSongs.value },
             hiddenArtists = { taste.hiddenArtists.value },
-            onlineStation = { seed -> Monochrome.search(seed.primaryArtist).filter { it.playable }.map(musicStreams::register) },
             awaitLibrary = { withTimeoutOrNull(5_000) { library.awaitScan() } },
         )
     }
@@ -119,8 +101,6 @@ class LocalfyApp {
         ListeningRooms(
             social, RoomPlayerAdapter(), appScope,
             librarySongs = { library.library.value.songs },
-            registerStream = musicStreams::register,
-            trackFor = musicStreams::track,
         )
     }
     /** Your devices: "Playing on …", remote control, Listen here and continue where you left off. */
@@ -130,23 +110,20 @@ class LocalfyApp {
     /** Library sync: the same likes, playlists, follows, history and settings on every linked device. */
     val librarySync: LibrarySyncRepository by lazy {
         LibrarySyncRepository(
-            appScope, social, deviceSync, library, taste, profiles, podcasts, musicStreams, artistFollows,
+            appScope, social, deviceSync, library, taste, profiles, podcasts, artistFollows,
             AppSyncedSettings(theme, library, player, lyrics, onlineArt, metadata, artistFollows),
             resolveTrack = { playlistMatches.resolve(it) },
             forgetFailures = playlistMatches::forget,
-            online = ::onlineTrack,
             playing = player.state.map { it.isPlaying },
         )
     }
     val playlistMatches: PlaylistMatches by lazy {
-        PlaylistMatches(appScope, librarySongs = { library.library.value.songs }, registerStream = musicStreams::register)
+        PlaylistMatches(appScope, librarySongs = { library.library.value.songs })
     }
     /** "Add from Spotify": rebuilds a Spotify playlist as a normal library playlist. */
     val spotifyImport: SpotifyLibraryImport by lazy {
-        SpotifyLibraryImport(appScope, library, forget = playlistMatches::forget, resolve = { track ->
-            // A stream is also saved to the library, as "Add to playlist" does on every platform.
-            playlistMatches.resolve(track).also { song -> musicStreams.track(song)?.takeIf { !musicStreams.contains(it) }?.let { musicStreams.save(listOf(it)) } }
-        })
+        // Tracks are matched to this computer's files; the rest are reported as not found.
+        SpotifyLibraryImport(appScope, library, forget = playlistMatches::forget, resolve = { track -> playlistMatches.resolve(track) })
     }
     val flacConversion: FlacConversion by lazy {
         FlacConversion(
@@ -157,20 +134,12 @@ class LocalfyApp {
         )
     }
 
-    /** The catalogue track behind a stream, or behind a finished download of one. */
-    private fun onlineTrack(song: Song): OnlineTrack? {
-        musicStreams.track(song)?.let { return it }
-        val file = song.file ?: return null
-        val jobs = musicDownloads.jobsById.value
-        val index = downloadIndex?.takeIf { it.first === jobs }?.second
-            ?: jobs.values.filter { it.state == "complete" }.mapNotNull { j -> j.localUri?.let { File(it).absolutePath to j.id } }.toMap().also { downloadIndex = jobs to it }
-        return index[file.absolutePath]?.let(musicStreams::track)
-    }
-    @Volatile private var downloadIndex: Pair<Map<String, *>, Map<String, String>>? = null
-
-    /** Resolves any queue id: library songs and local books/podcasts, streamed songs, podcast episodes (negative ids). */
+    /**
+     * Resolves any queue id: library songs and local books/podcasts, podcast episodes (negative ids).
+     * Ids of the old online songs resolve to nothing, so they drop out of restored queues.
+     */
     fun resolve(id: Long): Song? =
-        if (id < 0) musicStreams.lookup(id) ?: podcasts.episodeSongs.value[id]
+        if (id < 0) podcasts.episodeSongs.value[id]
         else library.library.value.songById[id] ?: library.localPodcasts.value.firstOrNull { it.id == id }
             ?: library.localBooks.value.firstOrNull { it.id == id }
 
@@ -189,7 +158,6 @@ class LocalfyApp {
         appScope.launch { profiles.profile.collect { runCatching { social.syncProfile() } } }
         deviceSync.start()
         librarySync.start()
-        ioScope.launch { musicDownloads.start() }
         if (DISCORD_CLIENT_ID.isNotEmpty()) startDiscord()
         migrateSpotifyImports()
     }
@@ -238,7 +206,7 @@ class LocalfyApp {
         if (started) runCatching { deviceSync.flush(); librarySync.flush() }
         runCatching { mediaSession.close() }
         runCatching { player.release() }
-        runCatching { library.flush(); lyrics.flush(); musicStreams.flush(); musicDownloads.flush() }
+        runCatching { library.flush(); lyrics.flush() }
         runCatching { JsonStore.flushAll(); DataFile.flushAll() }
     }
 
@@ -264,7 +232,6 @@ class LocalfyApp {
         override val state get() = player.state
         override val positionMs get() = player.positionMs
         override fun song(id: Long) = resolve(id)
-        override fun online(song: Song) = musicStreams.track(song)
         override fun setPlaying(playing: Boolean) = player.setPlaying(playing)
         override fun next() = player.next()
         override fun previous() = player.previous()

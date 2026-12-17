@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * "Add from Spotify": Spotify only supplies the list of songs. The playlist is rebuilt as an ordinary
  * Spitify playlist in Your Library (so library sync carries it like any other), with Spotify's name
- * and cover; each Spotify track becomes the song [resolve] finds for it (a local copy, else a
- * catalogue stream), in Spotify's order. Tracks that can't be found are left out and counted.
+ * and cover; each Spotify track becomes the song [resolve] finds for it (the copy in this computer's
+ * library), in Spotify's order. Tracks that can't be found are left out and counted.
  *
  * Importing the same Spotify playlist again updates the playlist it made before (Spotify link →
  * playlist id is remembered), rather than adding a second one.
