@@ -173,11 +173,13 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     @Synchronized override fun exportState(): JSONObject = JSONObject()
         .put("aliases", JSONObject().also { o -> aliases.forEach { (id, k) -> o.put(id.toString(), k) } })
         .put("lastKeys", JSONObject().also { o -> lastKeys.forEach { (id, k) -> o.put(id.toString(), k) } })
+        .put("heldSongs", JSONObject().also { o -> heldSongs.forEach { (k, v) -> o.put(k, v) } })
         .put("covers", JSONObject().also { o -> covers.forEach { (g, c) -> o.put(g, JSONObject().put("modified", c.modified).put("hash", c.hash).put("image", c.image)) } })
 
     @Synchronized override fun importState(o: JSONObject) {
         o.optJSONObject("aliases")?.let { a -> a.keys().forEach { k -> k.toLongOrNull()?.let { aliases[it] = a.getString(k) } } }
         o.optJSONObject("lastKeys")?.let { a -> a.keys().forEach { k -> k.toLongOrNull()?.let { lastKeys[it] = a.getString(k) } } }
+        o.optJSONObject("heldSongs")?.let { a -> a.keys().forEach { k -> a.optJSONObject(k)?.let { heldSongs[k] = it } } }
         o.optJSONObject("covers")?.let { a -> a.keys().forEach { g -> val c = a.getJSONObject(g); covers[g] = Cover(c.optLong("modified"), c.getString("hash"), c.getString("image")) } }
     }
 
@@ -389,8 +391,16 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
     }
 
     /**
+     * Other devices' library songs that aren't on this device, by key, with the value they came with.
+     * They're not added here (there's no catalogue to play them from), but they're reported back
+     * unchanged: leaving them out of the report would send their removal to every other device.
+     */
+    private val heldSongs = HashMap<String, JSONObject>()
+
+    /**
      * Every music song in the library: local files, earlier downloads included; not podcasts or
      * audiobooks. Hidden songs are included: hiding only keeps a song out of mixes and recommendations.
+     * Held songs from other devices follow, unchanged; one that's now a file here is reported as the file.
      */
     private fun librarySongs(): List<Pair<String, JSONObject>> {
         val memo = HashMap<String, String>()
@@ -401,17 +411,27 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
             key to JSONObject().put("track", track.copy(id = key).json()).put("_addedAt", song.dateAddedSec * 1000)
         }
         keyMemo = memo
-        return out
+        val mine = out.mapTo(HashSet()) { it.first }
+        val held = synchronized(this) { heldSongs.keys.removeAll(mine); heldSongs.toList() }
+        return out.distinctBy { it.first } + held
     }
 
     /**
-     * Another device's library songs. There's no online catalogue here, so a song this device doesn't
-     * have as a file can't be added: it's accepted and left alone (it's reported again if its file turns
-     * up). A removal never deletes a file here: while the file is here it stays, not applied.
+     * Another device's library songs. One this device has is already here. One it lacks is held and
+     * reported back unchanged (never added as a stream, searched or listed as missing). A removal never
+     * deletes a file: while the file is here it stays, not applied; otherwise the held copy goes.
      */
     private suspend fun applySongs(changes: List<SyncChange>): List<SyncChange> {
         val local = index().filterValues { list -> list.any { !it.isPodcast && !it.isAudiobook } }.keys
-        return changes.filter { it.present || it.key !in local }
+        return synchronized(this) {
+            changes.filter { change ->
+                when {
+                    change.key in local -> change.present
+                    change.present -> { change.value?.let { heldSongs[change.key] = JSONObject(it.toString()) }; true }
+                    else -> { heldSongs.remove(change.key); true }
+                }
+            }
+        }
     }
 
     override suspend fun localHistory(): List<Pair<String, JSONObject>> = withContext(Dispatchers.Default) {
@@ -459,7 +479,7 @@ class AndroidLibrarySync(private val app: LocalfyApp) : LibraryHost, SyncLink {
         when {
             collection == LibrarySync.LIKED -> applyLiked(changes)
             collection == LibrarySync.SONGS -> applySongs(changes)
-            // Online catalogue songs and artists: there's no catalogue here anymore. Accepted and ignored,
+            // savedTracks (1.0.26, replaced by songs, never reported) and followed catalogue artists: accepted and ignored,
             // so they're never listed as missing; the other devices keep them.
             collection == LibrarySync.SAVED_TRACKS || collection == LibrarySync.FOLLOWED_ARTISTS -> changes
             collection == LibrarySync.HIDDEN_SONGS -> applyHiddenSongs(changes)
